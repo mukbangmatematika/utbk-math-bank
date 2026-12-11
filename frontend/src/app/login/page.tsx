@@ -121,11 +121,13 @@ export default function LoginPage() {
 
       <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-8 space-y-6">
         <div className="text-center space-y-2">
-          <div className="w-12 h-12 rounded-xl bg-indigo-600 text-white flex items-center justify-center mx-auto shadow-md">
-            {needsSetup ? <ShieldCheck className="w-6 h-6" /> : <Lock className="w-6 h-6" />}
-          </div>
+          <img
+            src="/logo-mukbang.png"
+            alt="Mukbang Matematika"
+            className="w-20 h-20 rounded-2xl bg-white p-1.5 object-contain mx-auto shadow-md border border-slate-200 dark:border-slate-700"
+          />
           <p className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-            UTBK Math Bank
+            Mukbang Matematika &bull; UTBK Math Bank
           </p>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
             {needsSetup ? "Buat Akun Admin Pertama" : "Masuk ke Platform"}

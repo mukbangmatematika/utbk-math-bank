@@ -10,10 +10,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.database import get_db
-from app.core.security import require_admin
+from app.core.security import require_admin, require_user
 from app.models.document import SourceDocument
 from app.models.question import ModifiedQuestion, OriginalQuestion
 from app.models.system import ExportDocument
+from app.models.user import User
+from app.services.activity import record_activity
 from app.services.storage.local_store import LocalStorageService
 
 router = APIRouter(prefix="/trash", tags=["Recycle Bin"])
@@ -139,6 +141,7 @@ def restore_trash_item(
     item_id: uuid.UUID,
     restore_questions: bool = True,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
 ) -> dict:
     """Restore a soft-deleted item (and optionally linked questions for a document) from Recycle Bin."""
     if item_type == "document":
@@ -174,11 +177,22 @@ def restore_trash_item(
         e.deleted_at = None
 
     db.commit()
+    record_activity(
+        db,
+        current_user,
+        action="restore_trash",
+        entity_type="trash",
+        entity_id=item_id,
+        summary=f"Memulihkan item ({item_type}) dari Recycle Bin",
+    )
     return {"restored": True, "item_type": item_type, "id": str(item_id)}
 
 
 @router.delete("/empty", dependencies=[Depends(require_admin)])
-def empty_trash(db: Session = Depends(get_db)) -> dict:
+def empty_trash(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+) -> dict:
     """Permanently purge ALL items in Recycle Bin and delete their local disk files (Admin-only)."""
     local_store = LocalStorageService()
     purged = 0
@@ -212,6 +226,13 @@ def empty_trash(db: Session = Depends(get_db)) -> dict:
         purged += 1
 
     db.commit()
+    record_activity(
+        db,
+        current_user,
+        action="empty_trash",
+        entity_type="trash",
+        summary=f"Mengosongkan Recycle Bin ({purged} item permanen)",
+    )
     return {"purged_count": purged}
 
 
@@ -220,6 +241,7 @@ def purge_trash_item(
     item_type: TrashItemType,
     item_id: uuid.UUID,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
 ) -> None:
     """Permanently delete a single item from Recycle Bin and clean up its disk files (Admin-only)."""
     local_store = LocalStorageService()
@@ -251,3 +273,11 @@ def purge_trash_item(
         db.delete(e)
 
     db.commit()
+    record_activity(
+        db,
+        current_user,
+        action="purge_trash",
+        entity_type="trash",
+        entity_id=item_id,
+        summary=f"Menghapus permanen {item_type} dari Recycle Bin",
+    )

@@ -79,7 +79,15 @@ class LocalStorageService:
         if candidate.is_relative_to(self.base_dir):
             return candidate
 
-        storage_subdirs = {"originals", "pages", "thumbnails", "figures", "exports", "backups"}
+        storage_subdirs = {
+            "originals",
+            "pages",
+            "thumbnails",
+            "figures",
+            "exports",
+            "backups",
+            "utbk_assets",
+        }
         for idx in range(len(parts) - 1, -1, -1):
             if parts[idx] in storage_subdirs and (len(parts) - idx) >= 2:
                 rel = Path(*parts[idx:])

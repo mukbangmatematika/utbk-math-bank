@@ -20,10 +20,14 @@ const TOKEN_REGEX =
   /(\\begin\{center\}[\s\S]*?\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}[\s\S]*?\\end\{center\}|\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?!\$)(?:\\.|[^$\\\n])+\$)/g;
 
 function resolveFigureUrl(rawPath: string): string {
-  const normalized = rawPath.replace(/\\/g, "/").trim();
-  const match = normalized.match(/(?:^|\/)figures\/([^/]+)\/([^/]+)$/);
-  if (match) {
-    return `${API_BASE_URL}/reviews/figures/${match[1]}/${match[2]}`;
+  const normalized = rawPath.replace(/['"]/g, "").replace(/\\/g, "/").trim();
+  const figMatch = normalized.match(/(?:^|\/)figures\/([^/]+)\/([^/]+)$/);
+  if (figMatch) {
+    return `${API_BASE_URL}/reviews/figures/${figMatch[1]}/${figMatch[2]}`;
+  }
+  const assetMatch = normalized.match(/(?:^|\/)utbk_assets\/([^/]+)$/);
+  if (assetMatch) {
+    return `${API_BASE_URL}/materials/assets/${assetMatch[1]}`;
   }
   return normalized;
 }

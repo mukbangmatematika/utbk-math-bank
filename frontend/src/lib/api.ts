@@ -501,6 +501,89 @@ export interface SuggestionListResponse {
   items: SuggestionItem[];
 }
 
+export interface ActivityLogItem {
+  id: string;
+  actor_user_id: string | null;
+  actor_name: string;
+  actor_username: string | null;
+  actor_role: string;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  summary: string;
+  created_at: string;
+}
+
+export type MaterialType = "theorem" | "formula" | "concept" | "worked_example" | "notes" | "table";
+
+export interface MaterialBlockItem {
+  id: string;
+  material_code: string;
+  category_id: string | null;
+  year: number | null;
+  topic: string | null;
+  subtopic: string | null;
+  title: string | null;
+  material_type: MaterialType | string;
+  content_latex: string;
+  has_tikz: boolean;
+  has_image: boolean;
+  asset_files_json: string[] | null;
+  source_file_name: string | null;
+  tags_json: string[] | null;
+  is_archived: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MaterialListResponse {
+  total: number;
+  available_topics: string[];
+  available_subtopics: string[];
+  items: MaterialBlockItem[];
+}
+
+export interface ParsedMaterialCandidate {
+  temp_id: string;
+  topic: string | null;
+  subtopic: string | null;
+  title: string | null;
+  material_type: MaterialType | string;
+  content_latex: string;
+  has_tikz: boolean;
+  image_refs: string[];
+}
+
+export interface ParsedQuestionCandidate {
+  temp_id: string;
+  topic: string | null;
+  subtopic: string | null;
+  question_number: string | null;
+  question_type: string;
+  question_latex: string;
+  options: Record<string, string>;
+  correct_answer: string | null;
+  solution_latex: string | null;
+  has_tikz: boolean;
+  image_refs: string[];
+}
+
+export interface SmartParseResponse {
+  source_filename: string;
+  found_image_refs: string[];
+  resolved_assets: Record<string, string>;
+  missing_image_refs: string[];
+  materials: ParsedMaterialCandidate[];
+  questions: ParsedQuestionCandidate[];
+}
+
+export interface SmartCommitResponse {
+  materials_created: number;
+  questions_created: number;
+  material_ids: string[];
+  question_ids: string[];
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
@@ -871,8 +954,28 @@ export const api = {
   purgeTrashItem: (itemType: TrashItemType, id: string) =>
     requestJson<void>(`/trash/${itemType}/${id}`, { method: "DELETE" }),
   emptyTrash: () => requestJson<{ purged_count: number }>("/trash/empty", { method: "DELETE" }),
-  listSuggestions: (status: "all" | SuggestionStatus = "all") =>
-    requestJson<SuggestionListResponse>(`/suggestions?status=${encodeURIComponent(status)}`),
+  listSuggestions: (
+    params?:
+      | "all"
+      | SuggestionStatus
+      | {
+          status?: "all" | SuggestionStatus;
+          category?: string;
+          priority?: string;
+          sort?: "priority_desc" | "newest" | "oldest";
+        }
+  ) => {
+    const qs = new URLSearchParams();
+    if (typeof params === "string") {
+      qs.set("status", params);
+    } else if (params) {
+      if (params.status) qs.set("status", params.status);
+      if (params.category && params.category !== "all") qs.set("category", params.category);
+      if (params.priority && params.priority !== "all") qs.set("priority", params.priority);
+      if (params.sort) qs.set("sort", params.sort);
+    }
+    return requestJson<SuggestionListResponse>(`/suggestions?${qs.toString()}`);
+  },
   createSuggestion: (payload: {
     title: string;
     description: string;
@@ -902,4 +1005,71 @@ export const api = {
     }),
   deleteSuggestion: (id: string) =>
     requestJson<void>(`/suggestions/${id}`, { method: "DELETE" }),
+  listActivityLogs: (params?: { entity_type?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.entity_type && params.entity_type !== "all") qs.set("entity_type", params.entity_type);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    return requestJson<ActivityLogItem[]>(`/activity?${qs.toString()}`);
+  },
+  listMaterials: (params?: Record<string, string | number | boolean | undefined>) => {
+    const qs = new URLSearchParams();
+    if (params) {
+      Object.entries(params).forEach(([k, v]) => {
+        if (v !== undefined && v !== "" && v !== null) qs.set(k, String(v));
+      });
+    }
+    return requestJson<MaterialListResponse>(`/materials?${qs.toString()}`);
+  },
+  createMaterial: (payload: {
+    category_id?: string | null;
+    year?: number | null;
+    topic?: string | null;
+    subtopic?: string | null;
+    title?: string | null;
+    material_type?: MaterialType;
+    content_latex: string;
+  }) =>
+    requestJson<MaterialBlockItem>("/materials", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  updateMaterial: (id: string, payload: Record<string, unknown>) =>
+    requestJson<MaterialBlockItem>(`/materials/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  deleteMaterial: (id: string) =>
+    requestJson<void>(`/materials/${id}`, { method: "DELETE" }),
+  parseSmartTex: (raw_tex: string, filename?: string) =>
+    requestJson<SmartParseResponse>("/materials/import/parse-tex", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ raw_tex, filename }),
+    }),
+  parseSmartTexUpload: (files: File[]) => {
+    const fd = new FormData();
+    files.forEach((f) => fd.append("files", f));
+    return requestJson<SmartParseResponse>("/materials/import/parse-upload", {
+      method: "POST",
+      body: fd,
+    });
+  },
+  commitSmartTexImport: (payload: {
+    source_filename?: string | null;
+    category_id?: string | null;
+    year?: number | null;
+    default_topic?: string | null;
+    default_subtopic?: string | null;
+    difficulty?: string;
+    question_status?: "approved" | "pending_review";
+    materials: ParsedMaterialCandidate[];
+    questions: ParsedQuestionCandidate[];
+  }) =>
+    requestJson<SmartCommitResponse>("/materials/import/commit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
 };

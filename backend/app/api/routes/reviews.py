@@ -9,7 +9,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.database import get_db
+from app.core.security import require_user
 from app.models.question import OriginalQuestion, QuestionImage, QuestionVersion
+from app.models.user import User
 from app.schemas.review import (
     BulkReviewDecisionRequest,
     ReprocessQuestionRequest,
@@ -19,6 +21,7 @@ from app.schemas.review import (
     ReviewQueueResponse,
 )
 from app.api.routes.ocr import get_ocr_pipeline
+from app.services.activity import record_activity
 from app.services.ocr.ocr_pipeline import OCRPipelineService
 from app.services.storage.cloud_cache import ensure_question_image_local
 from app.services.storage.local_store import LocalStorageService
@@ -176,19 +179,33 @@ def serve_figure_by_name(
 
 @router.patch("/questions/{question_id}", response_model=ReviewQuestionOut)
 def save_review_draft(
-    question_id: uuid.UUID, payload: ReviewDraftUpdate, db: Session = Depends(get_db)
+    question_id: uuid.UUID,
+    payload: ReviewDraftUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
 ) -> OriginalQuestion:
     """Save edits as draft without changing approval status (creates a new QuestionVersion)."""
     question = _load_question_or_404(db, question_id)
     _apply_updates(question, payload)
     _record_version(db, question, payload.change_note or "Saved draft edits in Review Editor")
     db.commit()
+    record_activity(
+        db,
+        current_user,
+        action="edit_review_draft",
+        entity_type="question",
+        entity_id=question.id,
+        summary=f"Menyimpan draft review soal {question.question_code}",
+    )
     return _load_question_or_404(db, question_id)
 
 
 @router.post("/questions/{question_id}/decision", response_model=ReviewQuestionOut)
 def submit_review_decision(
-    question_id: uuid.UUID, payload: ReviewDecisionRequest, db: Session = Depends(get_db)
+    question_id: uuid.UUID,
+    payload: ReviewDecisionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
 ) -> OriginalQuestion:
     """Apply Approve, Reject (Needs Correction), or Save as Draft with optional inline edits."""
     question = _load_question_or_404(db, question_id)
@@ -213,6 +230,14 @@ def submit_review_decision(
 
     _record_version(db, question, note)
     db.commit()
+    record_activity(
+        db,
+        current_user,
+        action=f"review_{payload.action}",
+        entity_type="question",
+        entity_id=question.id,
+        summary=f"Review soal {question.question_code}: {payload.action}",
+    )
     return _load_question_or_404(db, question_id)
 
 
@@ -236,7 +261,9 @@ def reprocess_question_ocr(
 
 @router.post("/bulk-decision")
 def bulk_review_decision(
-    payload: BulkReviewDecisionRequest, db: Session = Depends(get_db)
+    payload: BulkReviewDecisionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
 ) -> dict[str, int]:
     """Apply a bulk review status transition across multiple selected questions."""
     questions = list(
@@ -269,6 +296,13 @@ def bulk_review_decision(
         updated_count += 1
 
     db.commit()
+    record_activity(
+        db,
+        current_user,
+        action=f"bulk_review_{payload.action}",
+        entity_type="question",
+        summary=f"Bulk review ({payload.action}) pada {updated_count} soal",
+    )
     return {"updated_count": updated_count}
 
 

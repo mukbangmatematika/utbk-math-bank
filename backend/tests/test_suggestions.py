@@ -105,36 +105,61 @@ def test_suggestions_create_filter_status_checklist_and_delete(suggestions_clien
     assert s2.status_code == 201
     id2 = s2.json()["id"]
 
-    # Checklist status updates: Done & Denied + note
+    # Coworker cannot change status (403), CAN add notes
+    assert (
+        suggestions_client.patch(
+            f"/api/suggestions/{id1}", json={"status": "done"}
+        ).status_code
+        == 403
+    )
+    note_ok = suggestions_client.patch(
+        f"/api/suggestions/{id1}", json={"admin_note": "Contoh layout HP terlampir"}
+    )
+    assert note_ok.status_code == 200
+
+    # Admin posts a suggestion; coworker CANNOT delete Admin's suggestion (403)
+    suggestions_client.post("/api/auth/logout")
+    assert (
+        suggestions_client.post(
+            "/api/auth/login", json={"username": "rozy", "password": "Password123"}
+        ).status_code
+        == 200
+    )
+    s_admin = suggestions_client.post(
+        "/api/suggestions",
+        json={"title": "Saran dari admin", "priority": "medium", "category": "feature"},
+    )
+    assert s_admin.status_code == 201
+    admin_sid = s_admin.json()["id"]
+
+    suggestions_client.post("/api/auth/logout")
+    suggestions_client.post(
+        "/api/auth/login", json={"username": "designer", "password": "Password123"}
+    )
+    assert suggestions_client.delete(f"/api/suggestions/{admin_sid}").status_code == 403
+    # Coworker CAN delete their own suggestion
+    assert suggestions_client.delete(f"/api/suggestions/{id2}").status_code == 204
+
+    # Priority sort: high before medium
+    all_res = suggestions_client.get("/api/suggestions?status=all&sort=priority_desc")
+    assert all_res.status_code == 200
+    body = all_res.json()
+    assert body["counts"] == {"all": 2, "process": 2, "done": 0, "denied": 0}
+    assert body["items"][0]["id"] == id1
+
+    # Admin CAN change checklist status & delete any
+    suggestions_client.post("/api/auth/logout")
+    suggestions_client.post(
+        "/api/auth/login", json={"username": "rozy", "password": "Password123"}
+    )
     up1 = suggestions_client.patch(
         f"/api/suggestions/{id1}",
         json={"status": "done", "admin_note": "Sudah di-update ke mobile layout"},
     )
     assert up1.status_code == 200
     assert up1.json()["status"] == "done"
-    assert up1.json()["admin_note"] == "Sudah di-update ke mobile layout"
-
-    up2 = suggestions_client.patch(
-        f"/api/suggestions/{id2}",
-        json={"status": "denied", "admin_note": "Cukup Dark & Light dulu agar konsisten"},
-    )
-    assert up2.status_code == 200
-    assert up2.json()["status"] == "denied"
-
-    # Counts & status filtering
-    all_res = suggestions_client.get("/api/suggestions?status=all")
-    assert all_res.status_code == 200
-    body = all_res.json()
-    assert body["counts"] == {"all": 2, "process": 0, "done": 1, "denied": 1}
-    assert len(body["items"]) == 2
 
     done_res = suggestions_client.get("/api/suggestions?status=done").json()
     assert [x["id"] for x in done_res["items"]] == [id1]
 
-    denied_res = suggestions_client.get("/api/suggestions?status=denied").json()
-    assert [x["id"] for x in denied_res["items"]] == [id2]
-
-    # Delete item
-    assert suggestions_client.delete(f"/api/suggestions/{id2}").status_code == 204
-    after_del = suggestions_client.get("/api/suggestions").json()
-    assert after_del["counts"]["all"] == 1
+    assert suggestions_client.delete(f"/api/suggestions/{admin_sid}").status_code == 204

@@ -9,6 +9,7 @@ import {
   Database,
   Download,
   HardDrive,
+  History,
   KeyRound,
   Plus,
   RefreshCw,
@@ -25,6 +26,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  ActivityLogItem,
   AIUsageSummary,
   AuthUser,
   BackupItem,
@@ -34,7 +36,7 @@ import {
   SystemLogsResponse,
 } from "@/lib/api";
 
-type SettingsTab = "users" | "backup" | "health" | "general";
+type SettingsTab = "users" | "backup" | "health" | "activity" | "general";
 
 export default function SettingsPage() {
   const [tab, setTab] = useState<SettingsTab>("users");
@@ -51,6 +53,8 @@ export default function SettingsPage() {
   const [integrity, setIntegrity] = useState<IntegrityReport | null>(null);
   const [logs, setLogs] = useState<SystemLogsResponse | null>(null);
   const [logLevel, setLogLevel] = useState("");
+  const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>([]);
+  const [activityEntity, setActivityEntity] = useState("all");
 
   // AI settings form
   const [ocrModel, setOcrModel] = useState("");
@@ -82,6 +86,9 @@ export default function SettingsPage() {
     ]);
     const isAdmin = !authSt.auth_enabled || authSt.user?.role === "admin";
     setCurrentUser(authSt.user);
+    if (!isAdmin) {
+      setTab((prev) => (prev === "users" || prev === "backup" || prev === "health" ? "activity" : prev));
+    }
     setHealth(h);
     setCategories(cats);
     setAiUsage(usage);
@@ -104,6 +111,11 @@ export default function SettingsPage() {
     setLogs(logRes);
   }, [logLevel]);
 
+  const loadActivityTab = useCallback(async () => {
+    const res = await api.listActivityLogs({ entity_type: activityEntity, limit: 120 });
+    setActivityLogs(res);
+  }, [activityEntity]);
+
   useEffect(() => {
     loadAll().catch((err: Error) => setFeedback({ type: "err", text: err.message }));
   }, [loadAll]);
@@ -111,8 +123,10 @@ export default function SettingsPage() {
   useEffect(() => {
     if (tab === "health") {
       loadHealthTab().catch((err: Error) => setFeedback({ type: "err", text: err.message }));
+    } else if (tab === "activity") {
+      loadActivityTab().catch((err: Error) => setFeedback({ type: "err", text: err.message }));
     }
-  }, [tab, loadHealthTab]);
+  }, [tab, loadHealthTab, loadActivityTab]);
 
   const handleConnectDrive = async () => {
     try {
@@ -349,9 +363,13 @@ export default function SettingsPage() {
           { key: "users", label: "Akun & Tim (Coworker)", icon: Users },
           { key: "backup", label: "Backup & Restore", icon: Archive },
           { key: "health", label: "System Health & Logs", icon: Activity },
+          { key: "activity", label: "Riwayat Aktivitas", icon: History },
           { key: "general", label: "Storage & Kategori", icon: Tag },
         ]
-      : [{ key: "general", label: "Storage & Kategori", icon: Tag }];
+      : [
+          { key: "activity", label: "Riwayat Aktivitas", icon: History },
+          { key: "general", label: "Storage & Kategori", icon: Tag },
+        ];
 
   return (
     <div className="space-y-6">
@@ -773,6 +791,73 @@ export default function SettingsPage() {
                 : "Belum ada catatan log pada level filter ini."}
             </pre>
           </div>
+        </div>
+      )}
+
+      {/* TAB: RIWAYAT AKTIVITAS TIM (AUDIT LOG) */}
+      {tab === "activity" && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <History className="w-4 h-4 text-indigo-600" />
+                Riwayat Aktivitas &amp; Perubahan Tim
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Catatan aktivitas edit soal, impor materi/.tex, upload dokumen, saran, dan backup dari seluruh tim.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <select
+                value={activityEntity}
+                onChange={(e) => setActivityEntity(e.target.value)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 bg-white"
+              >
+                <option value="all">Semua Aktivitas</option>
+                <option value="question">Soal UTBK</option>
+                <option value="material">Materi / Rumus</option>
+                <option value="document">Dokumen Sumber</option>
+                <option value="suggestion">Saran &amp; Masukan</option>
+                <option value="trash">Recycle Bin</option>
+                <option value="backup">Backup &amp; Restore</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => loadActivityTab()}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 font-semibold hover:bg-slate-50"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Muat Ulang
+              </button>
+            </div>
+          </div>
+
+          {activityLogs.length === 0 ? (
+            <p className="text-xs text-slate-500 text-center py-6">
+              Belum ada catatan aktivitas pada filter ini.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg">
+              {activityLogs.map((log) => (
+                <div
+                  key={log.id}
+                  className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="space-y-0.5">
+                    <p className="font-semibold text-slate-900">{log.summary}</p>
+                    <p className="text-slate-500">
+                      oleh <strong>{log.actor_name}</strong>
+                      {log.actor_username ? ` (@${log.actor_username})` : ""} &bull;{" "}
+                      <span className="uppercase font-medium text-indigo-600">{log.entity_type}</span>{" "}
+                      ({log.action})
+                    </p>
+                  </div>
+                  <span className="text-[11px] text-slate-500 shrink-0">
+                    {new Date(log.created_at).toLocaleString("id-ID")}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

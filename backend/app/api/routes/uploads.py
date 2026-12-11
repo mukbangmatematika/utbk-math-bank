@@ -10,10 +10,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.database import get_db
+from app.core.security import require_user
 from app.models.category import Category
 from app.models.document import SourceDocument, SourceFile
 from app.models.question import OriginalQuestion
+from app.models.user import User
 from app.schemas.upload import SourceDocumentOut, SourceDocumentUpdate
+from app.services.activity import record_activity
 from app.services.ingestion.upload_service import UploadIngestionService
 from app.services.storage.cloud_cache import ensure_source_file_local
 from app.services.storage.local_store import LocalStorageService
@@ -29,10 +32,11 @@ async def upload_sources(
     category_id: uuid.UUID | None = Form(None),
     notes: str | None = Form(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
 ) -> SourceDocument:
     """Upload JPG/PNG images, image batches, or a PDF document for digitization."""
     service = UploadIngestionService()
-    return await service.ingest_upload(
+    doc = await service.ingest_upload(
         db=db,
         files=files,
         title=title,
@@ -40,6 +44,15 @@ async def upload_sources(
         category_id=category_id,
         notes=notes,
     )
+    record_activity(
+        db,
+        current_user,
+        action="upload_document",
+        entity_type="document",
+        entity_id=doc.id,
+        summary=f'Mengunggah dokumen "{doc.title}" ({doc.total_pages} halaman)',
+    )
+    return doc
 
 
 @router.get("", response_model=list[SourceDocumentOut])
@@ -77,6 +90,7 @@ def update_upload(
     document_id: uuid.UUID,
     payload: SourceDocumentUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
 ) -> SourceDocument:
     """Update SourceDocument metadata (title, year, category, notes) and optionally sync to extracted questions."""
     doc = db.scalar(
@@ -124,6 +138,14 @@ def update_upload(
         .where(SourceDocument.id == document_id)
         .execution_options(populate_existing=True)
     )
+    record_activity(
+        db,
+        current_user,
+        action="update_document",
+        entity_type="document",
+        entity_id=document_id,
+        summary=f'Memperbarui metadata dokumen "{doc.title}"',
+    )
     return reloaded
 
 
@@ -133,6 +155,7 @@ def delete_upload(
     force: bool = False,
     delete_questions: bool = False,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
 ) -> None:
     """Move a source document to Recycle Bin (soft delete, files kept on disk until permanent purge).
 
@@ -179,6 +202,14 @@ def delete_upload(
 
     doc.deleted_at = now
     db.commit()
+    record_activity(
+        db,
+        current_user,
+        action="trash_document",
+        entity_type="document",
+        entity_id=document_id,
+        summary=f'Memindahkan dokumen "{doc.title}" ke Recycle Bin',
+    )
 
 
 @router.get("/files/{file_id}/image")

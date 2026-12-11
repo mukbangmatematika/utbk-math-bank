@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  BookMarked,
   BookOpen,
   CheckSquare,
   ChevronDown,
@@ -53,6 +54,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Bank Soal",
     items: [
       { href: "/library", label: "Original UTBK Library", icon: Library },
+      { href: "/materials", label: "Material & Formula Library", icon: BookMarked },
       { href: "/modified-library", label: "Modified Question Library", icon: BookOpen },
     ],
   },
@@ -72,6 +74,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/upload": "Upload & Digitization",
   "/reviews": "Pending Reviews",
   "/library": "Original UTBK Library",
+  "/materials": "Material & Formula Library",
   "/modified-library": "Modified Question Library",
   "/generator": "AI Question Generator",
   "/builder": "LaTeX Document Builder",
@@ -197,12 +200,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           >
             <Menu className="w-5 h-5" />
           </button>
-          <div className="min-w-0">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-400 leading-none">
-              UTBK Math Bank
-            </div>
-            <div className="text-sm font-bold text-white truncate mt-0.5">
-              {currentPageTitle}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src="/logo-mukbang.png"
+              alt="Mukbang Matematika"
+              className="w-8 h-8 rounded-lg bg-white p-0.5 object-contain shrink-0"
+            />
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-400 leading-none truncate">
+                Mukbang Matematika
+              </div>
+              <div className="text-sm font-bold text-white truncate mt-0.5">
+                {currentPageTitle}
+              </div>
             </div>
           </div>
         </div>
@@ -241,10 +251,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           mobileNavOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"
         }`}
       >
-        <div className="px-6 py-5 border-b border-slate-800">
+        <div className="px-5 py-4 border-b border-slate-800 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <div className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
-              Private Tutor Platform
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-400 truncate">
+              Mukbang Matematika
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
@@ -276,12 +286,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
             </div>
           </div>
-          <h1 className="text-lg font-bold tracking-tight mt-0.5 text-white">
-            UTBK Math Bank
-          </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            LaTeX Digitization &amp; AI Generator
-          </p>
+          <div className="flex items-center gap-3">
+            <img
+              src="/logo-mukbang.png"
+              alt="Logo Mukbang Matematika"
+              className="w-10 h-10 rounded-xl bg-white p-1 object-contain shadow-sm shrink-0"
+            />
+            <div className="min-w-0">
+              <h1 className="text-base font-bold tracking-tight text-white leading-tight truncate">
+                UTBK Math Bank
+              </h1>
+              <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+                LaTeX Digitization &amp; Generator
+              </p>
+            </div>
+          </div>
         </div>
 
         <nav className="flex-1 px-3 py-4 space-y-2 overflow-y-auto">

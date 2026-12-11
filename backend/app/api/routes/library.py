@@ -9,8 +9,10 @@ from sqlalchemy import Integer, cast, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.database import get_db
+from app.core.security import require_user
 from app.models.category import Category
 from app.models.question import OriginalQuestion, QuestionVersion
+from app.models.user import User
 from app.schemas.library import (
     DirectQuestionCreate,
     ImportTexRequest,
@@ -21,6 +23,7 @@ from app.schemas.library import (
     ParseTexRequest,
 )
 from app.schemas.review import ReviewDraftUpdate, ReviewQuestionOut
+from app.services.activity import record_activity
 from app.services.library.duplicate_detector import find_duplicate_pairs
 from app.services.library.latex_exporter import render_questions_to_latex
 from app.services.library.tex_importer import parse_latex_questions
@@ -169,7 +172,9 @@ def list_library_questions(
 
 @router.post("/questions/direct", response_model=ReviewQuestionOut, status_code=201)
 def create_direct_latex_question(
-    payload: DirectQuestionCreate, db: Session = Depends(get_db)
+    payload: DirectQuestionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
 ) -> OriginalQuestion:
     """Save an already-typed LaTeX question directly into Original Library (bypasses OCR)."""
     cat_slug = None
@@ -216,6 +221,14 @@ def create_direct_latex_question(
         )
     )
     db.commit()
+    record_activity(
+        db,
+        current_user,
+        action="create_question",
+        entity_type="question",
+        entity_id=question.id,
+        summary=f"Menambah soal langsung ke Library: {question.question_code}",
+    )
     return _load_library_question(db, question.id)
 
 
@@ -238,7 +251,9 @@ def preview_parse_tex(payload: ParseTexRequest) -> list[ParsedTexQuestionOut]:
 
 @router.post("/questions/import-tex", response_model=list[ReviewQuestionOut], status_code=201)
 def import_tex_questions(
-    payload: ImportTexRequest, db: Session = Depends(get_db)
+    payload: ImportTexRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
 ) -> list[OriginalQuestion]:
     """Import multiple pre-typed LaTeX questions directly into Original Library (default approved)."""
     parsed = parse_latex_questions(payload.raw_tex)
@@ -294,12 +309,22 @@ def import_tex_questions(
         created_ids.append(question.id)
 
     db.commit()
+    record_activity(
+        db,
+        current_user,
+        action="import_tex",
+        entity_type="question",
+        summary=f"Mengimpor {len(created_ids)} soal dari .tex ke Library",
+    )
     return [_load_library_question(db, qid) for qid in created_ids]
 
 
 @router.patch("/questions/{question_id}", response_model=ReviewQuestionOut)
 def update_library_question(
-    question_id: uuid.UUID, payload: ReviewDraftUpdate, db: Session = Depends(get_db)
+    question_id: uuid.UUID,
+    payload: ReviewDraftUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
 ) -> OriginalQuestion:
     """Edit metadata or LaTeX for an existing library question with version history."""
     question = _load_library_question(db, question_id)
@@ -335,39 +360,79 @@ def update_library_question(
         )
     )
     db.commit()
+    record_activity(
+        db,
+        current_user,
+        action="edit_question",
+        entity_type="question",
+        entity_id=question.id,
+        summary=f"Mengedit soal {question.question_code}",
+    )
     return _load_library_question(db, question_id)
 
 
 @router.post("/questions/{question_id}/archive", response_model=ReviewQuestionOut)
 def archive_library_question(
-    question_id: uuid.UUID, db: Session = Depends(get_db)
+    question_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
 ) -> OriginalQuestion:
     """Safely archive a question out of the active library."""
     question = _load_library_question(db, question_id)
     question.is_archived = True
     db.commit()
+    record_activity(
+        db,
+        current_user,
+        action="archive_question",
+        entity_type="question",
+        entity_id=question.id,
+        summary=f"Mengarsipkan soal {question.question_code}",
+    )
     return _load_library_question(db, question_id)
 
 
 @router.post("/questions/{question_id}/restore", response_model=ReviewQuestionOut)
 def restore_library_question(
-    question_id: uuid.UUID, db: Session = Depends(get_db)
+    question_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
 ) -> OriginalQuestion:
     """Restore an archived question back to the active library."""
     question = _load_library_question(db, question_id)
     question.is_archived = False
     db.commit()
+    record_activity(
+        db,
+        current_user,
+        action="restore_question",
+        entity_type="question",
+        entity_id=question.id,
+        summary=f"Memulihkan soal {question.question_code} dari arsip",
+    )
     return _load_library_question(db, question_id)
 
 
 @router.delete("/questions/{question_id}", status_code=204)
-def delete_library_question(question_id: uuid.UUID, db: Session = Depends(get_db)) -> None:
+def delete_library_question(
+    question_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+) -> None:
     """Move an OriginalQuestion to Recycle Bin (soft delete)."""
     question = db.get(OriginalQuestion, question_id)
     if not question or question.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Question not found.")
     question.deleted_at = datetime.now(timezone.utc)
     db.commit()
+    record_activity(
+        db,
+        current_user,
+        action="trash_question",
+        entity_type="question",
+        entity_id=question_id,
+        summary=f"Memindahkan soal {question.question_code} ke Recycle Bin",
+    )
 
 
 @router.get("/duplicates")

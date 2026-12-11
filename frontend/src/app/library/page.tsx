@@ -22,8 +22,10 @@ import {
   Category,
   DuplicateReportResponse,
   LibraryListResponse,
-  ParsedTexQuestion,
+  ParsedMaterialCandidate,
+  ParsedQuestionCandidate,
   ReviewQuestion,
+  SmartParseResponse,
 } from "@/lib/api";
 
 const OPTION_KEYS = ["A", "B", "C", "D", "E"] as const;
@@ -89,9 +91,12 @@ export default function OriginalLibraryPage() {
   const [directAnswer, setDirectAnswer] = useState("");
   const [directSolution, setDirectSolution] = useState("");
 
-  // Bulk .tex import fields
+  // Smart .tex / .zip import fields (auto-separates Materials & Questions + PNG assets)
   const [rawTex, setRawTex] = useState("");
-  const [parsedTexItems, setParsedTexItems] = useState<ParsedTexQuestion[] | null>(null);
+  const [uploadedBundleFiles, setUploadedBundleFiles] = useState<File[]>([]);
+  const [smartParseResult, setSmartParseResult] = useState<SmartParseResponse | null>(null);
+  const [selectedMaterialIds, setSelectedMaterialIds] = useState<string[]>([]);
+  const [selectedQuestionIds, setSelectedQuestionIds] = useState<string[]>([]);
   const [texDragging, setTexDragging] = useState(false);
 
   const [busy, setBusy] = useState(false);
@@ -252,18 +257,48 @@ export default function OriginalLibraryPage() {
     }
   };
 
-  const loadTexFile = async (file: File) => {
-    const text = await file.text();
-    setRawTex(text);
-    setParsedTexItems(null);
+  const applySmartParseResult = (res: SmartParseResponse) => {
+    setSmartParseResult(res);
+    setSelectedMaterialIds(res.materials.map((m) => m.temp_id));
+    setSelectedQuestionIds(res.questions.map((q) => q.temp_id));
+  };
+
+  const handleFilesSelectedForImport = async (incoming: File[]) => {
+    if (incoming.length === 0) return;
+    setUploadedBundleFiles(incoming);
+    setSmartParseResult(null);
+    const hasZipOrImages =
+      incoming.length > 1 || incoming.some((f) => f.name.toLowerCase().endsWith(".zip"));
+    if (!hasZipOrImages && incoming[0]) {
+      const text = await incoming[0].text();
+      setRawTex(text);
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await api.parseSmartTexUpload(incoming);
+      applySmartParseResult(res);
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Gagal mem-parsing file .tex / .zip.",
+      });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleParseTex = async () => {
+    if (uploadedBundleFiles.length > 0) {
+      await handleFilesSelectedForImport(uploadedBundleFiles);
+      return;
+    }
     if (!rawTex.trim()) return;
     setBusy(true);
+    setFeedback(null);
     try {
-      const items = await api.parseTexQuestions(rawTex);
-      setParsedTexItems(items);
+      const res = await api.parseSmartTex(rawTex);
+      applySmartParseResult(res);
     } catch (err) {
       setFeedback({
         type: "err",
@@ -275,32 +310,57 @@ export default function OriginalLibraryPage() {
   };
 
   const handleImportTexBulk = async () => {
-    if (!rawTex.trim()) return;
     setBusy(true);
+    setFeedback(null);
     try {
-      const created = await api.importTexQuestions({
-        raw_tex: rawTex,
+      let parsed = smartParseResult;
+      if (!parsed) {
+        if (uploadedBundleFiles.length > 0) {
+          parsed = await api.parseSmartTexUpload(uploadedBundleFiles);
+        } else if (rawTex.trim()) {
+          parsed = await api.parseSmartTex(rawTex);
+        }
+      }
+      if (!parsed) return;
+
+      const chosenMaterials: ParsedMaterialCandidate[] = parsed.materials.filter((m) =>
+        selectedMaterialIds.includes(m.temp_id)
+      );
+      const chosenQuestions: ParsedQuestionCandidate[] = parsed.questions.filter((q) =>
+        selectedQuestionIds.includes(q.temp_id)
+      );
+
+      if (chosenMaterials.length === 0 && chosenQuestions.length === 0) {
+        setFeedback({ type: "err", text: "Centang minimal 1 materi atau soal untuk diimpor." });
+        return;
+      }
+
+      const res = await api.commitSmartTexImport({
+        source_filename: parsed.source_filename,
         category_id: directCatId || null,
         year: directYear.trim() ? Number(directYear) : null,
-        topic: directTopic.trim() || null,
-        subtopic: directSubtopic.trim() || null,
+        default_topic: directTopic.trim() || null,
+        default_subtopic: directSubtopic.trim() || null,
         difficulty: directDifficulty,
-        status: directAutoApprove ? "approved" : "pending_review",
+        question_status: directAutoApprove ? "approved" : "pending_review",
+        materials: chosenMaterials,
+        questions: chosenQuestions,
       });
       setRawTex("");
-      setParsedTexItems(null);
+      setUploadedBundleFiles([]);
+      setSmartParseResult(null);
+      setSelectedMaterialIds([]);
+      setSelectedQuestionIds([]);
       setShowImportModal(false);
       setFeedback({
         type: "ok",
-        text: `${created.length} soal dari file/teks LaTeX berhasil diimpor langsung (${
-          directAutoApprove ? "Approved ke Library" : "Pending Review"
-        }) tanpa lewat OCR!`,
+        text: `Berhasil menyaring & mengimpor ${res.materials_created} materi (ke Material Library) dan ${res.questions_created} soal (ke Library Soal)!`,
       });
       await loadLibrary();
     } catch (err) {
       setFeedback({
         type: "err",
-        text: err instanceof Error ? err.message : "Gagal mengimpor file .tex.",
+        text: err instanceof Error ? err.message : "Gagal mengimpor modul .tex / .zip.",
       });
     } finally {
       setBusy(false);
@@ -881,8 +941,8 @@ export default function OriginalLibraryPage() {
                   onDrop={async (e) => {
                     e.preventDefault();
                     setTexDragging(false);
-                    const file = e.dataTransfer.files?.[0];
-                    if (file) await loadTexFile(file);
+                    const dropped = Array.from(e.dataTransfer.files || []);
+                    if (dropped.length > 0) await handleFilesSelectedForImport(dropped);
                   }}
                   className={`block border-2 border-dashed rounded-xl p-5 text-center cursor-pointer text-xs ${
                     texDragging
@@ -892,28 +952,36 @@ export default function OriginalLibraryPage() {
                 >
                   <input
                     type="file"
-                    accept=".tex,.txt"
+                    multiple
+                    accept=".tex,.zip,.txt,.png,.jpg,.jpeg,.webp"
                     onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      if (file) await loadTexFile(file);
+                      const picked = Array.from(e.target.files || []);
+                      if (picked.length > 0) await handleFilesSelectedForImport(picked);
                     }}
                     className="hidden"
                   />
                   <UploadCloud className="w-6 h-6 text-indigo-500 mx-auto mb-1.5" />
                   <p className="font-semibold text-slate-700">
-                    Drag &amp; drop file <code>.tex</code> ke sini, atau klik untuk memilih file
+                    Drag &amp; drop file <code>.zip</code> (berisi <code>.tex</code> + gambar PNG), atau pilih <code>.tex</code> + file gambar sekaligus
                   </p>
+                  {uploadedBundleFiles.length > 0 && (
+                    <p className="text-[11px] text-indigo-600 font-semibold mt-1">
+                      Dipilih {uploadedBundleFiles.length} file:{" "}
+                      {uploadedBundleFiles.map((f) => f.name).join(", ")}
+                    </p>
+                  )}
                 </label>
 
                 <textarea
-                  rows={8}
+                  rows={7}
                   value={rawTex}
                   onChange={(e) => {
                     setRawTex(e.target.value);
-                    setParsedTexItems(null);
+                    setUploadedBundleFiles([]);
+                    setSmartParseResult(null);
                   }}
                   placeholder={
-                    "Atau tempel langsung isi file .tex (otomatis dipecah per \\item atau nomor 1., 2., beserta opsi (A)-(E), Kunci Jawaban, & Pembahasan)..."
+                    "Atau tempel langsung isi modul .tex — program otomatis menyaring bagian Materi/Rumus vs Soal latihan..."
                   }
                   className="w-full rounded-lg border border-slate-300 p-3 text-xs font-mono"
                 />
@@ -921,46 +989,128 @@ export default function OriginalLibraryPage() {
                 <div className="flex flex-wrap justify-between items-center gap-3">
                   <button
                     type="button"
-                    disabled={busy || !rawTex.trim()}
+                    disabled={busy || (!rawTex.trim() && uploadedBundleFiles.length === 0)}
                     onClick={handleParseTex}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                   >
-                    <Eye className="w-3.5 h-3.5" /> Deteksi &amp; Pratinjau Soal
+                    <Eye className="w-3.5 h-3.5" /> Saring Materi &amp; Deteksi Soal
                   </button>
                   <button
                     type="button"
-                    disabled={busy || !rawTex.trim()}
+                    disabled={
+                      busy ||
+                      (!rawTex.trim() && uploadedBundleFiles.length === 0 && !smartParseResult)
+                    }
                     onClick={handleImportTexBulk}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-40"
                   >
                     <FilePlus2 className="w-4 h-4" />
                     {busy
                       ? "Mengimpor..."
-                      : parsedTexItems
-                      ? `Impor ${parsedTexItems.length} Soal ke Library`
-                      : "Impor Semua Soal ke Library"}
+                      : smartParseResult
+                      ? `Impor ${selectedMaterialIds.length} Materi & ${selectedQuestionIds.length} Soal`
+                      : "Saring & Impor Sekarang"}
                   </button>
                 </div>
 
-                {parsedTexItems && (
-                  <div className="border border-slate-200 rounded-xl p-4 space-y-3 bg-slate-50 max-h-72 overflow-y-auto">
-                    <p className="text-xs font-bold text-indigo-700">
-                      Terdeteksi {parsedTexItems.length} soal:
-                    </p>
-                    {parsedTexItems.map((it, idx) => (
-                      <div key={idx} className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
-                        <p className="text-xs font-bold text-slate-700">
-                          Soal #{it.question_number || idx + 1} ({it.question_type})
-                          {it.correct_answer ? ` • Kunci: ${it.correct_answer}` : ""}
+                {smartParseResult && (
+                  <div className="border border-slate-200 rounded-xl p-4 space-y-4 bg-slate-50 max-h-80 overflow-y-auto">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-indigo-700">
+                        Hasil Saringan ({smartParseResult.source_filename}):{" "}
+                        {smartParseResult.materials.length} Materi &bull;{" "}
+                        {smartParseResult.questions.length} Soal
+                      </span>
+                      {Object.keys(smartParseResult.resolved_assets).length > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+                          {Object.keys(smartParseResult.resolved_assets).length} gambar tersambung
+                        </span>
+                      )}
+                      {smartParseResult.missing_image_refs.length > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                          {smartParseResult.missing_image_refs.length} gambar tidak ditemukan (
+                          {smartParseResult.missing_image_refs.join(", ")})
+                        </span>
+                      )}
+                    </div>
+
+                    {smartParseResult.materials.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="text-xs font-bold text-indigo-800 uppercase">
+                          Materi &amp; Rumus Terdeteksi ({selectedMaterialIds.length}/
+                          {smartParseResult.materials.length})
                         </p>
-                        <LatexPreview latex={it.question_latex} options={it.options} />
-                        {it.solution_latex && (
-                          <div className="bg-emerald-50/50 border border-emerald-200 rounded p-2">
-                            <LatexText content={it.solution_latex} />
-                          </div>
-                        )}
+                        {smartParseResult.materials.map((m) => {
+                          const checked = selectedMaterialIds.includes(m.temp_id);
+                          return (
+                            <div
+                              key={m.temp_id}
+                              className="bg-white border border-indigo-200 rounded-lg p-3 space-y-1.5"
+                            >
+                              <label className="flex items-center gap-2 text-xs font-bold text-indigo-700 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setSelectedMaterialIds((prev) =>
+                                      prev.includes(m.temp_id)
+                                        ? prev.filter((id) => id !== m.temp_id)
+                                        : [...prev, m.temp_id]
+                                    )
+                                  }
+                                />
+                                <span>
+                                  [{m.material_type}] {m.title || m.topic || "Materi"}
+                                </span>
+                              </label>
+                              <LatexText content={m.content_latex} />
+                            </div>
+                          );
+                        })}
                       </div>
-                    ))}
+                    )}
+
+                    {smartParseResult.questions.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="text-xs font-bold text-slate-800 uppercase">
+                          Soal Latihan Terdeteksi ({selectedQuestionIds.length}/
+                          {smartParseResult.questions.length})
+                        </p>
+                        {smartParseResult.questions.map((it, idx) => {
+                          const checked = selectedQuestionIds.includes(it.temp_id);
+                          return (
+                            <div
+                              key={it.temp_id}
+                              className="bg-white border border-slate-200 rounded-lg p-3 space-y-2"
+                            >
+                              <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setSelectedQuestionIds((prev) =>
+                                      prev.includes(it.temp_id)
+                                        ? prev.filter((id) => id !== it.temp_id)
+                                        : [...prev, it.temp_id]
+                                    )
+                                  }
+                                />
+                                <span>
+                                  Soal #{it.question_number || idx + 1} ({it.question_type})
+                                  {it.correct_answer ? ` • Kunci: ${it.correct_answer}` : ""}
+                                </span>
+                              </label>
+                              <LatexPreview latex={it.question_latex} options={it.options} />
+                              {it.solution_latex && (
+                                <div className="bg-emerald-50/50 border border-emerald-200 rounded p-2">
+                                  <LatexText content={it.solution_latex} />
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

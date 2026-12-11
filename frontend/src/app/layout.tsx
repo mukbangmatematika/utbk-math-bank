@@ -4,9 +4,9 @@ import "./globals.css";
 import { AppShell } from "@/components/AppShell";
 
 export const metadata: Metadata = {
-  title: "UTBK Math Bank — LaTeX Digitization & AI Generator",
+  title: "Mukbang Matematika — UTBK Math Bank",
   description:
-    "Private academic platform for Indonesian UTBK/SNBT Mathematics digitization, library management, and AI modified question generation.",
+    "Platform bank soal UTBK/SNBT, digitalisasi LaTeX, dan generator latihan matematika Mukbang Matematika.",
 };
 
 export default function RootLayout({

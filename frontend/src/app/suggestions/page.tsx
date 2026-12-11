@@ -3,8 +3,10 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   CheckCircle2,
+  ClipboardList,
   Clock,
   Copy,
+  Lock,
   MessageSquarePlus,
   Pencil,
   Plus,
@@ -62,6 +64,12 @@ const STATUS_META: Record<
 export default function SuggestionsPage() {
   const [data, setData] = useState<SuggestionListResponse | null>(null);
   const [statusFilter, setStatusFilter] = useState<"all" | SuggestionStatus>("all");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [priorityFilter, setPriorityFilter] = useState("all");
+  const [sortBy, setSortBy] = useState<"priority_desc" | "newest" | "oldest">("priority_desc");
+
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [currentUsername, setCurrentUsername] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
 
   const [title, setTitle] = useState("");
@@ -75,9 +83,24 @@ export default function SuggestionsPage() {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
+  useEffect(() => {
+    api
+      .getAuthStatus()
+      .then((auth) => {
+        setIsAdmin(!auth.auth_enabled || auth.user?.role === "admin");
+        setCurrentUsername(auth.user?.username ?? null);
+      })
+      .catch(() => {});
+  }, []);
+
   const loadSuggestions = useCallback(async () => {
     try {
-      const res = await api.listSuggestions(statusFilter);
+      const res = await api.listSuggestions({
+        status: statusFilter,
+        category: categoryFilter,
+        priority: priorityFilter,
+        sort: sortBy,
+      });
       setData(res);
     } catch (err) {
       setFeedback({
@@ -85,7 +108,7 @@ export default function SuggestionsPage() {
         text: err instanceof Error ? err.message : "Gagal memuat daftar saran.",
       });
     }
-  }, [statusFilter]);
+  }, [statusFilter, categoryFilter, priorityFilter, sortBy]);
 
   useEffect(() => {
     loadSuggestions();
@@ -124,7 +147,7 @@ export default function SuggestionsPage() {
   };
 
   const handleStatusChange = async (item: SuggestionItem, nextStatus: SuggestionStatus) => {
-    if (item.status === nextStatus) return;
+    if (!isAdmin || item.status === nextStatus) return;
     setBusy(true);
     setFeedback(null);
     try {
@@ -203,6 +226,45 @@ export default function SuggestionsPage() {
     }
   };
 
+  const handleCopyAllProcess = async () => {
+    setBusy(true);
+    try {
+      const res = await api.listSuggestions({
+        status: "process",
+        category: categoryFilter,
+        priority: priorityFilter,
+        sort: "priority_desc",
+      });
+      if (res.items.length === 0) {
+        setFeedback({ type: "err", text: "Tidak ada saran berstatus Process untuk disalin." });
+        return;
+      }
+      const lines = [
+        `Tolong kerjakan ${res.items.length} saran berstatus Process berikut di proyek utbk-math-bank (diurutkan dari prioritas Penting dulu):`,
+        "",
+        ...res.items.map((it, idx) => {
+          const prio = PRIORITY_LABELS[it.priority]?.label || it.priority;
+          const cat = CATEGORY_LABELS[it.category] || it.category;
+          const parts = [
+            `${idx + 1}. [${prio.toUpperCase()} • ${cat}] ${it.title} (oleh ${it.author_name})`,
+          ];
+          if (it.description) parts.push(`   Detail: ${it.description}`);
+          if (it.admin_note) parts.push(`   Catatan: ${it.admin_note}`);
+          return parts.join("\n");
+        }),
+      ];
+      await navigator.clipboard.writeText(lines.join("\n\n"));
+      setFeedback({
+        type: "ok",
+        text: `${res.items.length} saran Process disalin ke clipboard! Tinggal Paste + Enter di chat Antigravity.`,
+      });
+    } catch {
+      setFeedback({ type: "err", text: "Gagal menyalin semua saran ke clipboard." });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const counts = data?.counts ?? { all: 0, process: 0, done: 0, denied: 0 };
   const items = data?.items ?? [];
 
@@ -215,18 +277,32 @@ export default function SuggestionsPage() {
             Kotak Saran &amp; Masukan
           </h2>
           <p className="text-sm text-slate-500 mt-1">
-            Catat saran desain web, perbaikan UI/UX, atau fitur baru dari tim beserta checklist status pengerjaannya.
+            Catat saran desain web, perbaikan UI/UX, atau fitur baru dari tim. Status{" "}
+            <strong>Process / Done / Denied</strong> dikelola oleh Admin.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowForm((v) => !v)}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 shadow-sm transition-colors"
-        >
-          {showForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-          {showForm ? "Tutup Form" : "Tulis Saran Baru"}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {counts.process > 0 && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleCopyAllProcess}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50 shadow-sm transition-colors"
+            >
+              <ClipboardList className="w-4 h-4" />
+              Salin Semua Saran Process ({counts.process})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowForm((v) => !v)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 shadow-sm transition-colors"
+          >
+            {showForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+            {showForm ? "Tutup Form" : "Tulis Saran Baru"}
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -322,32 +398,68 @@ export default function SuggestionsPage() {
         </form>
       )}
 
-      {/* Filter Tabs */}
-      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-sm flex flex-wrap items-center gap-2">
-        {(
-          [
-            { key: "all", label: "Semua", count: counts.all },
-            { key: "process", label: "Process", count: counts.process },
-            { key: "done", label: "Done", count: counts.done },
-            { key: "denied", label: "Denied", count: counts.denied },
-          ] as const
-        ).map((tab) => {
-          const active = statusFilter === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setStatusFilter(tab.key)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                active
-                  ? "bg-slate-900 text-white"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-              }`}
-            >
-              {tab.label} ({tab.count})
-            </button>
-          );
-        })}
+      {/* Status Tabs + Category / Priority / Sort Controls */}
+      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              { key: "all", label: "Semua", count: counts.all },
+              { key: "process", label: "Process", count: counts.process },
+              { key: "done", label: "Done", count: counts.done },
+              { key: "denied", label: "Denied", count: counts.denied },
+            ] as const
+          ).map((tab) => {
+            const active = statusFilter === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setStatusFilter(tab.key)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  active
+                    ? "bg-slate-900 text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+              >
+                {tab.label} ({tab.count})
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white font-medium"
+          >
+            <option value="all">Semua Kategori</option>
+            <option value="ui_ux">UI / UX Desain</option>
+            <option value="feature">Fitur Baru</option>
+            <option value="bug">Perbaikan Bug</option>
+            <option value="content">Konten &amp; Soal</option>
+            <option value="other">Lainnya</option>
+          </select>
+          <select
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value)}
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white font-medium"
+          >
+            <option value="all">Semua Prioritas</option>
+            <option value="high">Penting</option>
+            <option value="medium">Normal</option>
+            <option value="low">Rendah</option>
+          </select>
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as "priority_desc" | "newest" | "oldest")}
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white font-medium"
+          >
+            <option value="priority_desc">Urut: Penting Dulu</option>
+            <option value="newest">Urut: Terbaru</option>
+            <option value="oldest">Urut: Terlama</option>
+          </select>
+        </div>
       </div>
 
       {/* Suggestion Cards */}
@@ -368,6 +480,8 @@ export default function SuggestionsPage() {
             const prioMeta = PRIORITY_LABELS[item.priority] ?? PRIORITY_LABELS.medium;
             const StatusIcon = stMeta.icon;
             const isEditingNote = editingNoteId === item.id;
+            const canDelete =
+              isAdmin || (currentUsername !== null && item.author_username === currentUsername);
 
             return (
               <div
@@ -411,15 +525,17 @@ export default function SuggestionsPage() {
                       <Copy className="w-3.5 h-3.5" />
                       <span className="hidden sm:inline">Salin ke Antigravity</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleDelete(item)}
-                      title="Hapus saran"
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleDelete(item)}
+                        title="Hapus saran"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -435,7 +551,14 @@ export default function SuggestionsPage() {
                 {/* Checklist Status Controls + Note Trigger */}
                 <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-semibold text-slate-500 mr-1">Checklist:</span>
+                    <span className="text-xs font-semibold text-slate-500 mr-1 inline-flex items-center gap-1">
+                      Checklist:
+                      {!isAdmin && (
+                        <span title="Hanya Admin yang dapat mengubah status">
+                          <Lock className="w-3 h-3 text-slate-400" />
+                        </span>
+                      )}
+                    </span>
                     {(["process", "done", "denied"] as SuggestionStatus[]).map((stKey) => {
                       const cfg = STATUS_META[stKey];
                       const Icon = cfg.icon;
@@ -444,13 +567,14 @@ export default function SuggestionsPage() {
                         <button
                           key={stKey}
                           type="button"
-                          disabled={busy}
+                          disabled={busy || !isAdmin}
+                          title={!isAdmin ? "Hanya Admin yang dapat mengubah status" : undefined}
                           onClick={() => handleStatusChange(item, stKey)}
                           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                             isActive
                               ? cfg.activeBtn
                               : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
-                          }`}
+                          } ${!isAdmin && !isActive ? "opacity-55 cursor-not-allowed" : ""}`}
                         >
                           <Icon className="w-3.5 h-3.5" />
                           {cfg.label}

@@ -1,4 +1,4 @@
-"""Suggestions & Feedback board routes with Process / Done / Denied status checklist."""
+"""Suggestions & Feedback board routes with Process / Done / Denied RBAC & priority sorting."""
 
 from datetime import datetime
 from typing import Literal
@@ -13,6 +13,7 @@ from app.core.database import get_db
 from app.core.security import require_user
 from app.models.suggestion import Suggestion
 from app.models.user import User
+from app.services.activity import record_activity
 
 router = APIRouter(prefix="/suggestions", tags=["Suggestions & Feedback"])
 
@@ -62,9 +63,12 @@ class SuggestionListOut(BaseModel):
 @router.get("", response_model=SuggestionListOut)
 def list_suggestions(
     status: Literal["all", "process", "done", "denied"] = "all",
+    category: str = "all",
+    priority: str = "all",
+    sort: Literal["priority_desc", "newest", "oldest"] = "priority_desc",
     db: Session = Depends(get_db),
 ) -> SuggestionListOut:
-    """List team suggestions ordered by active status (process first) and newest first."""
+    """List team suggestions with status counts, category/priority filters, and priority-aware sorting."""
     count_rows = db.execute(
         select(Suggestion.status, func.count(Suggestion.id)).group_by(Suggestion.status)
     ).all()
@@ -74,14 +78,32 @@ def list_suggestions(
             counts[st] = int(cnt)
         counts["all"] += int(cnt)
 
+    stmt = select(Suggestion)
+    if status != "all":
+        stmt = stmt.where(Suggestion.status == status)
+    if category and category != "all":
+        stmt = stmt.where(Suggestion.category == category)
+    if priority and priority != "all":
+        stmt = stmt.where(Suggestion.priority == priority)
+
     status_rank = case(
         (Suggestion.status == "process", 0),
         (Suggestion.status == "done", 1),
         else_=2,
     )
-    stmt = select(Suggestion).order_by(status_rank.asc(), Suggestion.created_at.desc())
-    if status != "all":
-        stmt = stmt.where(Suggestion.status == status)
+    priority_rank = case(
+        (Suggestion.priority == "high", 0),
+        (Suggestion.priority == "medium", 1),
+        else_=2,
+    )
+    if sort == "newest":
+        stmt = stmt.order_by(Suggestion.created_at.desc())
+    elif sort == "oldest":
+        stmt = stmt.order_by(Suggestion.created_at.asc())
+    else:
+        stmt = stmt.order_by(
+            status_rank.asc(), priority_rank.asc(), Suggestion.created_at.desc()
+        )
 
     items = list(db.scalars(stmt).all())
     return SuggestionListOut(counts=counts, items=[SuggestionOut.model_validate(x) for x in items])
@@ -112,6 +134,14 @@ def create_suggestion(
     db.add(item)
     db.commit()
     db.refresh(item)
+    record_activity(
+        db,
+        current_user,
+        action="create_suggestion",
+        entity_type="suggestion",
+        entity_id=item.id,
+        summary=f'Menulis saran baru: "{item.title}" ({item.priority})',
+    )
     return SuggestionOut.model_validate(item)
 
 
@@ -120,13 +150,20 @@ def update_suggestion(
     suggestion_id: uuid.UUID,
     payload: SuggestionUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
 ) -> SuggestionOut:
-    """Update suggestion status checklist (process / done / denied), note, or details."""
+    """Update suggestion details or note (Admin + Coworker) or status Process/Done/Denied (Admin only)."""
     item = db.get(Suggestion, suggestion_id)
     if not item:
         raise HTTPException(status_code=404, detail="Saran tidak ditemukan.")
 
     data = payload.model_dump(exclude_unset=True)
+    if "status" in data and current_user.role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Hanya Admin yang dapat mengubah status Process / Done / Denied.",
+        )
+
     if "title" in data:
         cleaned = (data["title"] or "").strip()
         if len(cleaned) < 2:
@@ -137,11 +174,31 @@ def update_suggestion(
     if "admin_note" in data and data["admin_note"] is not None:
         data["admin_note"] = data["admin_note"].strip() or None
 
+    old_status = item.status
     for field, val in data.items():
         setattr(item, field, val)
 
     db.commit()
     db.refresh(item)
+
+    if "status" in data and item.status != old_status:
+        record_activity(
+            db,
+            current_user,
+            action="update_suggestion_status",
+            entity_type="suggestion",
+            entity_id=item.id,
+            summary=f'Mengubah status saran "{item.title}" menjadi {item.status.upper()}',
+        )
+    elif "admin_note" in data:
+        record_activity(
+            db,
+            current_user,
+            action="update_suggestion_note",
+            entity_type="suggestion",
+            entity_id=item.id,
+            summary=f'Memperbarui catatan pada saran "{item.title}"',
+        )
     return SuggestionOut.model_validate(item)
 
 
@@ -149,10 +206,31 @@ def update_suggestion(
 def delete_suggestion(
     suggestion_id: uuid.UUID,
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
 ) -> None:
-    """Delete a suggestion entry."""
+    """Delete a suggestion (Admin can delete any; Coworker can only delete their own)."""
     item = db.get(Suggestion, suggestion_id)
     if not item:
         raise HTTPException(status_code=404, detail="Saran tidak ditemukan.")
+
+    is_owner = (
+        (item.author_user_id is not None and item.author_user_id == current_user.id)
+        or (item.author_username and item.author_username == current_user.username)
+    )
+    if current_user.role != "admin" and not is_owner:
+        raise HTTPException(
+            status_code=403,
+            detail="Anda hanya dapat menghapus saran milik sendiri.",
+        )
+
+    title = item.title
     db.delete(item)
     db.commit()
+    record_activity(
+        db,
+        current_user,
+        action="delete_suggestion",
+        entity_type="suggestion",
+        entity_id=suggestion_id,
+        summary=f'Menghapus saran "{title}"',
+    )

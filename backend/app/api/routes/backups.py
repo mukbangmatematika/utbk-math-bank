@@ -10,7 +10,10 @@ from sqlalchemy.orm import Session
 
 from app.api.routes.storage import sync_all_unsynced_assets_to_drive
 from app.core.database import get_db
+from app.core.security import require_admin
 from app.models.system import SystemSetting
+from app.models.user import User
+from app.services.activity import record_activity
 from app.services.backup.backup_service import BackupError, BackupService
 from app.services.storage.gdrive import GDRIVE_TOKEN_SETTING_KEY, GoogleDriveService
 from app.services.storage.local_store import sanitize_filename
@@ -47,7 +50,11 @@ def list_backups() -> list[dict]:
 
 
 @router.post("", status_code=201)
-def create_backup(payload: CreateBackupRequest, db: Session = Depends(get_db)) -> dict:
+def create_backup(
+    payload: CreateBackupRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+) -> dict:
     """Create a full backup ZIP and, if Google Drive is connected, upload a copy."""
     service = BackupService()
     try:
@@ -72,6 +79,13 @@ def create_backup(payload: CreateBackupRequest, db: Session = Depends(get_db)) -
             except Exception as exc:
                 logger.exception("Drive upload of backup failed")
                 summary["gdrive_message"] = f"Backup lokal berhasil, unggah ke Drive gagal: {exc}"
+    record_activity(
+        db,
+        current_user,
+        action="create_backup",
+        entity_type="backup",
+        summary=f'Membuat arsip backup "{summary["filename"]}" ({summary["file_count"]} file)',
+    )
     return summary
 
 
@@ -104,7 +118,10 @@ def _post_restore_drive_preserve_and_sync(db: Session, saved_token: dict | None)
 
 @router.post("/{filename}/restore")
 def restore_existing_backup(
-    filename: str, payload: RestoreBackupRequest, db: Session = Depends(get_db)
+    filename: str,
+    payload: RestoreBackupRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
 ) -> dict:
     """Restore database (and optionally files) from a stored backup. Requires typed confirmation."""
     _require_confirmation(payload.confirm_text)
@@ -115,6 +132,13 @@ def restore_existing_backup(
         path = service.resolve_backup_path(filename)
         result = service.restore_backup(db, path, restore_files=payload.restore_files)
         _post_restore_drive_preserve_and_sync(db, saved_token)
+        record_activity(
+            db,
+            current_user,
+            action="restore_backup",
+            entity_type="backup",
+            summary=f'Melakukan restore database dari "{filename}"',
+        )
         return result
     except BackupError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -128,6 +152,7 @@ async def restore_uploaded_backup(
     confirm_text: str = Form(""),
     restore_files: bool = Form(True),
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
 ) -> dict:
     """Upload a backup ZIP from disk (e.g. downloaded from Google Drive) and restore it."""
     _require_confirmation(confirm_text)
@@ -148,6 +173,13 @@ async def restore_uploaded_backup(
     try:
         result = service.restore_backup(db, stored_path, restore_files=restore_files)
         _post_restore_drive_preserve_and_sync(db, saved_token)
+        record_activity(
+            db,
+            current_user,
+            action="restore_backup_upload",
+            entity_type="backup",
+            summary=f'Melakukan restore dari file unggahan "{file.filename}"',
+        )
         return result
     except BackupError as exc:
         stored_path.unlink(missing_ok=True)

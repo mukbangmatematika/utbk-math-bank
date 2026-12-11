@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Depends
 
 from app.api.routes import (
+    activity,
     ai_settings,
     auth,
     backups,
@@ -12,6 +13,7 @@ from app.api.routes import (
     generator,
     health,
     library,
+    materials,
     ocr,
     reviews,
     storage,
@@ -36,10 +38,12 @@ api_router.include_router(uploads.router, dependencies=auth_deps)
 api_router.include_router(ocr.router, dependencies=auth_deps)
 api_router.include_router(reviews.router, dependencies=auth_deps)
 api_router.include_router(library.router, dependencies=auth_deps)
+api_router.include_router(materials.router, dependencies=auth_deps)
 api_router.include_router(generator.router, dependencies=auth_deps)
 api_router.include_router(exports.router, dependencies=auth_deps)
 api_router.include_router(trash.router, dependencies=auth_deps)
 api_router.include_router(suggestions.router, dependencies=auth_deps)
+api_router.include_router(activity.router, dependencies=auth_deps)
 api_router.include_router(ai_settings.router, dependencies=auth_deps)
 api_router.include_router(dashboard.router, dependencies=auth_deps)
 
