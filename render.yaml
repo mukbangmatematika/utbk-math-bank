@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: utbk-math-bank-api
+    runtime: python
+    region: singapore
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.11"
+      - key: APP_ENV
+        value: production
+      - key: AUTH_ENABLED
+        value: "true"
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
+      - key: AUTH_SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: GOOGLE_DRIVE_ENABLED
+        value: "true"
+      - key: GOOGLE_OAUTH_CLIENT_SECRETS_JSON
+        sync: false
+      - key: GOOGLE_OAUTH_REDIRECT_URI
+        sync: false

@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: utbk_math_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: utbk_user
+      POSTGRES_PASSWORD: utbk_dev_password
+      POSTGRES_DB: utbk_math_bank
+    ports:
+      - "5432:5432"
+    volumes:
+      - utbk_pgdata:/var/lib/postgresql/data
+
+volumes:
+  utbk_pgdata:

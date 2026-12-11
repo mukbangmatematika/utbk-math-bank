@@ -1,0 +1,39 @@
+# Environment & Secrets
+.env
+.env.local
+*.env
+backend/secrets/
+backend/credentials.json
+backend/token.json
+
+# Local Storage & Cache
+backend/data/
+backend/uploads/
+backend/exports/
+backend/*.db
+backend/*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/.next-verify/
+frontend/out/
+frontend/build/
+*.tsbuildinfo
+
+# SSH / Private Keys
+*.key
+*.pem
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
