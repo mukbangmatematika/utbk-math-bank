@@ -584,6 +584,28 @@ export interface SmartCommitResponse {
   question_ids: string[];
 }
 
+export interface StagedLatexBundle {
+  bundle_id: string;
+  title: string;
+  filename: string;
+  tex_files: string[];
+  image_files: string[];
+  total_size_bytes: number;
+  gdrive_file_id: string | null;
+  category_id: string | null;
+  category_name: string | null;
+  year: number | null;
+  topics: string[];
+  subtopic: string | null;
+  difficulty: string;
+  question_status: string;
+  status: "pending_antigravity" | "imported" | string;
+  imported_materials_count: number;
+  imported_questions_count: number;
+  created_by: string | null;
+  created_at: string;
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
@@ -1064,6 +1086,7 @@ export const api = {
       body: JSON.stringify({ name }),
     }),
   commitSmartTexImport: (payload: {
+    bundle_id?: string | null;
     source_filename?: string | null;
     category_id?: string | null;
     year?: number | null;
@@ -1080,4 +1103,12 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }),
+  stageLatexBundle: (formData: FormData) =>
+    requestJson<StagedLatexBundle>("/materials/import/stage-bundle", {
+      method: "POST",
+      body: formData,
+    }),
+  listLatexBundles: () => requestJson<StagedLatexBundle[]>("/materials/import/bundles"),
+  deleteLatexBundle: (bundleId: string) =>
+    requestJson<void>(`/materials/import/bundles/${bundleId}`, { method: "DELETE" }),
 };

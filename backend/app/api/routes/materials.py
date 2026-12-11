@@ -1,6 +1,6 @@
 """UTBK Material & Formula Library + Smart .tex/.zip Importer routes."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import mimetypes
 from pathlib import Path
@@ -11,7 +11,7 @@ from typing import Literal
 import uuid
 import zipfile
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select
@@ -39,6 +39,7 @@ router = APIRouter(prefix="/materials", tags=["Material & Formula Library + Smar
 
 UTBK_ASSET_DRIVE_MAP_KEY = "utbk_asset_drive_map"
 UTBK_CUSTOM_TOPICS_KEY = "utbk_custom_topics"
+UTBK_LATEX_BUNDLES_KEY = "utbk_latex_bundles"
 DEFAULT_UTBK_TOPICS: list[str] = [
     "Aljabar",
     "Bilangan & Operasi",
@@ -155,6 +156,7 @@ class SmartParseResponse(BaseModel):
 
 
 class SmartCommitRequest(BaseModel):
+    bundle_id: str | None = None
     source_filename: str | None = None
     category_id: uuid.UUID | None = None
     year: int | None = None
@@ -174,11 +176,55 @@ class SmartCommitResponse(BaseModel):
     question_ids: list[uuid.UUID]
 
 
+class StagedLatexBundleOut(BaseModel):
+    bundle_id: str
+    title: str
+    filename: str
+    tex_files: list[str]
+    image_files: list[str]
+    total_size_bytes: int
+    gdrive_file_id: str | None = None
+    category_id: str | None = None
+    category_name: str | None = None
+    year: int | None = None
+    topics: list[str] = Field(default_factory=list)
+    subtopic: str | None = None
+    difficulty: str = "medium"
+    question_status: str = "approved"
+    status: str = "pending_antigravity"
+    imported_materials_count: int = 0
+    imported_questions_count: int = 0
+    created_by: str | None = None
+    created_at: str
+
+
+class AssetUploadOut(BaseModel):
+    asset_name: str
+    latex_path: str
+    gdrive_file_id: str | None = None
+
+
 def _get_asset_drive_map(db: Session) -> dict[str, str]:
     row = db.get(SystemSetting, UTBK_ASSET_DRIVE_MAP_KEY)
     if row and isinstance(row.value_json, dict):
         return {str(k): str(v) for k, v in row.value_json.items()}
     return {}
+
+
+def _get_latex_bundles(db: Session) -> list[dict]:
+    row = db.get(SystemSetting, UTBK_LATEX_BUNDLES_KEY)
+    if row and isinstance(row.value_json, list):
+        return [dict(item) for item in row.value_json if isinstance(item, dict)]
+    return []
+
+
+def _save_latex_bundles(db: Session, bundles: list[dict]) -> None:
+    row = db.get(SystemSetting, UTBK_LATEX_BUNDLES_KEY)
+    if row:
+        row.value_json = bundles
+    else:
+        db.add(SystemSetting(key=UTBK_LATEX_BUNDLES_KEY, value_json=bundles))
+    db.flush()
 
 
 def _save_asset_drive_map(db: Session, mapping: dict[str, str]) -> None:
@@ -753,6 +799,19 @@ def commit_smart_tex_import(
         )
         q_ids.append(question.id)
 
+    if payload.bundle_id:
+        bundles = _get_latex_bundles(db)
+        changed_bundle = False
+        for b in bundles:
+            if b.get("bundle_id") == payload.bundle_id:
+                b["status"] = "imported"
+                b["imported_materials_count"] = len(mat_ids)
+                b["imported_questions_count"] = len(q_ids)
+                changed_bundle = True
+                break
+        if changed_bundle:
+            _save_latex_bundles(db, bundles)
+
     db.commit()
     record_activity(
         db,
@@ -766,4 +825,269 @@ def commit_smart_tex_import(
         questions_created=len(q_ids),
         material_ids=mat_ids,
         question_ids=q_ids,
+    )
+
+
+@router.post("/import/stage-bundle", response_model=StagedLatexBundleOut, status_code=201)
+async def stage_latex_bundle(
+    files: list[UploadFile] = File(...),
+    title: str = Form(""),
+    category_id: str | None = Form(None),
+    year: int | None = Form(None),
+    topics: str = Form(""),
+    subtopic: str | None = Form(None),
+    difficulty: str = Form("medium"),
+    question_status: str = Form("approved"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+) -> StagedLatexBundleOut:
+    """Store an uploaded .zip (or .tex + images) bundle for clean processing by Antigravity."""
+    non_empty: list[tuple[str, bytes]] = []
+    for up in files:
+        content = await up.read()
+        if content:
+            non_empty.append((Path(up.filename or "modul.tex").name, content))
+
+    if not non_empty:
+        raise HTTPException(status_code=400, detail="Minimal 1 file .zip atau .tex tidak boleh kosong.")
+
+    bundle_id = uuid.uuid4().hex[:12]
+    local_store = LocalStorageService()
+    bundles_root = (local_store.base_dir / "latex_bundles").resolve()
+    bundle_dir = (bundles_root / bundle_id).resolve()
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    bundle_zip_path = bundle_dir / "bundle.zip"
+
+    tex_files: list[str] = []
+    image_files: list[str] = []
+    image_exts = {".png", ".jpg", ".jpeg", ".webp", ".pdf"}
+
+    try:
+        if len(non_empty) == 1 and non_empty[0][0].lower().endswith(".zip"):
+            archive_name, raw_zip = non_empty[0]
+            bundle_zip_path.write_bytes(raw_zip)
+            try:
+                with zipfile.ZipFile(bundle_zip_path, "r") as zf:
+                    for member in zf.infolist():
+                        if member.is_dir():
+                            continue
+                        rel = Path(member.filename)
+                        if rel.is_absolute() or ".." in rel.parts or any(
+                            p.startswith("__MACOSX") or p == ".DS_Store" for p in rel.parts
+                        ):
+                            continue
+                        norm_name = "/".join(rel.parts)
+                        suf = rel.suffix.lower()
+                        if suf in {".tex", ".txt"}:
+                            tex_files.append(norm_name)
+                        elif suf in image_exts:
+                            image_files.append(norm_name)
+            except zipfile.BadZipFile as exc:
+                shutil.rmtree(bundle_dir, ignore_errors=True)
+                raise HTTPException(status_code=400, detail="File ZIP tidak valid atau rusak.") from exc
+        else:
+            zip_entries = [name for name, _ in non_empty if name.lower().endswith(".zip")]
+            if zip_entries:
+                shutil.rmtree(bundle_dir, ignore_errors=True)
+                raise HTTPException(
+                    status_code=400,
+                    detail="Unggah 1 file .zip saja, atau pilih file .tex + gambar PNG/JPG tanpa .zip.",
+                )
+            archive_name = (
+                f"{Path(non_empty[0][0]).stem}.zip"
+                if non_empty[0][0]
+                else f"modul_{bundle_id}.zip"
+            )
+            with zipfile.ZipFile(bundle_zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                for fname, raw_bytes in non_empty:
+                    zf.writestr(fname, raw_bytes)
+                    suf = Path(fname).suffix.lower()
+                    if suf in {".tex", ".txt"}:
+                        tex_files.append(fname)
+                    elif suf in image_exts:
+                        image_files.append(fname)
+
+        if not tex_files:
+            shutil.rmtree(bundle_dir, ignore_errors=True)
+            raise HTTPException(
+                status_code=400,
+                detail="Tidak ditemukan file .tex di dalam unggahan atau arsip ZIP.",
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        shutil.rmtree(bundle_dir, ignore_errors=True)
+        raise
+
+    parsed_topics = _split_topics(topics)
+    if parsed_topics:
+        _save_custom_topics(db, parsed_topics)
+
+    clean_cat_id: str | None = None
+    cat_name: str | None = None
+    if category_id and category_id.strip():
+        try:
+            cat_uuid = uuid.UUID(category_id.strip())
+            cat = db.get(Category, cat_uuid)
+            if cat:
+                clean_cat_id = str(cat.id)
+                cat_name = cat.name
+        except ValueError:
+            pass
+
+    gdrive_file_id: str | None = None
+    try:
+        gdrive = GoogleDriveService(db=db)
+        st = gdrive.get_status()
+        if st.enabled and st.authenticated:
+            up = gdrive.upload_file(
+                local_path=bundle_zip_path,
+                mime_type="application/zip",
+                subfolder="01_Original_Uploads",
+                target_name=f"latex_bundle_{bundle_id}_{archive_name}",
+            )
+            gdrive_file_id = up.get("file_id")
+    except Exception:
+        pass
+
+    clean_title = (title or "").strip() or Path(archive_name).stem
+    clean_diff = difficulty if difficulty in {"easy", "medium", "hard", "hots"} else "medium"
+    clean_status = question_status if question_status in {"approved", "pending_review"} else "approved"
+
+    record = {
+        "bundle_id": bundle_id,
+        "title": clean_title,
+        "filename": archive_name,
+        "tex_files": sorted(tex_files),
+        "image_files": sorted(image_files),
+        "total_size_bytes": bundle_zip_path.stat().st_size,
+        "gdrive_file_id": gdrive_file_id,
+        "category_id": clean_cat_id,
+        "category_name": cat_name,
+        "year": year,
+        "topics": parsed_topics,
+        "subtopic": (subtopic or "").strip() or None,
+        "difficulty": clean_diff,
+        "question_status": clean_status,
+        "status": "pending_antigravity",
+        "imported_materials_count": 0,
+        "imported_questions_count": 0,
+        "created_by": current_user.username,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    bundles = _get_latex_bundles(db)
+    bundles.insert(0, record)
+    _save_latex_bundles(db, bundles)
+    db.commit()
+
+    record_activity(
+        db,
+        current_user,
+        action="stage_latex_bundle",
+        entity_type="material",
+        summary=f'Mengunggah paket LaTeX "{clean_title}" ({len(tex_files)} .tex, {len(image_files)} gambar) menunggu Antigravity',
+    )
+    return StagedLatexBundleOut(**record)
+
+
+@router.get("/import/bundles", response_model=list[StagedLatexBundleOut])
+def list_latex_bundles(db: Session = Depends(get_db)) -> list[StagedLatexBundleOut]:
+    """List staged LaTeX/ZIP bundles uploaded for Antigravity processing."""
+    return [StagedLatexBundleOut(**b) for b in _get_latex_bundles(db)]
+
+
+@router.get("/import/bundles/{bundle_id}/download")
+def download_latex_bundle(
+    bundle_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+) -> FileResponse:
+    """Download the staged .zip bundle (with Google Drive cache-miss recovery)."""
+    bundles = _get_latex_bundles(db)
+    meta = next((b for b in bundles if b.get("bundle_id") == bundle_id), None)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Paket modul LaTeX tidak ditemukan.")
+
+    safe_bid = re.sub(r"[^a-zA-Z0-9_-]", "", bundle_id)
+    local_store = LocalStorageService()
+    bundles_root = (local_store.base_dir / "latex_bundles").resolve()
+    target = (bundles_root / safe_bid / "bundle.zip").resolve()
+    if not target.is_relative_to(bundles_root):
+        raise HTTPException(status_code=400, detail="Bundle ID tidak valid.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists() and meta.get("gdrive_file_id"):
+        try:
+            gdrive = GoogleDriveService(db=db)
+            st = gdrive.get_status()
+            if st.enabled and st.authenticated:
+                gdrive.download_file(str(meta["gdrive_file_id"]), target)
+        except Exception:
+            pass
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="File ZIP paket modul tidak ditemukan di storage.")
+
+    return FileResponse(
+        path=target,
+        media_type="application/zip",
+        filename=str(meta.get("filename") or f"{bundle_id}.zip"),
+    )
+
+
+@router.delete("/import/bundles/{bundle_id}", status_code=204)
+def delete_latex_bundle(
+    bundle_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+) -> None:
+    """Delete a staged LaTeX/ZIP bundle from queue and disk."""
+    bundles = _get_latex_bundles(db)
+    meta = next((b for b in bundles if b.get("bundle_id") == bundle_id), None)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Paket modul LaTeX tidak ditemukan.")
+
+    remaining = [b for b in bundles if b.get("bundle_id") != bundle_id]
+    _save_latex_bundles(db, remaining)
+
+    safe_bid = re.sub(r"[^a-zA-Z0-9_-]", "", bundle_id)
+    local_store = LocalStorageService()
+    bundles_root = (local_store.base_dir / "latex_bundles").resolve()
+    bundle_dir = (bundles_root / safe_bid).resolve()
+    if bundle_dir.is_relative_to(bundles_root) and bundle_dir.exists():
+        shutil.rmtree(bundle_dir, ignore_errors=True)
+
+    db.commit()
+    record_activity(
+        db,
+        current_user,
+        action="delete_latex_bundle",
+        entity_type="material",
+        summary=f'Menghapus paket LaTeX "{meta.get("title") or bundle_id}"',
+    )
+
+
+@router.post("/import/upload-asset", response_model=AssetUploadOut, status_code=201)
+async def upload_single_utbk_asset(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+) -> AssetUploadOut:
+    """Upload and Google-Drive-sync a single figure PNG/JPG for utbk_assets referencing."""
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="File gambar aset kosong.")
+
+    safe_name = Path(file.filename or "figure.png").name
+    drive_map = _get_asset_drive_map(db)
+    with tempfile.TemporaryDirectory(prefix="utbk_asset_") as tmp:
+        tmp_path = Path(tmp) / safe_name
+        tmp_path.write_bytes(raw_bytes)
+        copied_name, _ = _copy_asset_and_sync(tmp_path, db, drive_map)
+
+    _save_asset_drive_map(db, drive_map)
+    db.commit()
+    return AssetUploadOut(
+        asset_name=copied_name,
+        latex_path=f"utbk_assets/{copied_name}",
+        gdrive_file_id=drive_map.get(copied_name),
     )
