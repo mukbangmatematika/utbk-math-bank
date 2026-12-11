@@ -311,3 +311,21 @@ html.dark main input[type="radio"] {
 html.dark .katex {
   color: #f1f5f9;
 }
+
+/* Mobile overflow & scroll protection (clip keeps position: sticky working) */
+html,
+body {
+  overflow-x: clip;
+}
+
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  padding-bottom: 0.25rem;
+}
+
+main pre {
+  max-width: 100%;
+  overflow-x: auto;
+}

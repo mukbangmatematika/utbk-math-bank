@@ -14,6 +14,7 @@ import {
   LayoutDashboard,
   Library,
   LogOut,
+  Menu,
   Moon,
   Settings,
   Shield,
@@ -21,6 +22,7 @@ import {
   Sun,
   Trash2,
   UploadCloud,
+  X,
 } from "lucide-react";
 import { api, AuthUser, HealthResponse } from "@/lib/api";
 
@@ -64,6 +66,19 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
+const PAGE_TITLES: Record<string, string> = {
+  "/": "Dashboard",
+  "/upload": "Upload & Digitization",
+  "/reviews": "Pending Reviews",
+  "/library": "Original UTBK Library",
+  "/modified-library": "Modified Question Library",
+  "/generator": "AI Question Generator",
+  "/builder": "LaTeX Document Builder",
+  "/exports": "Exported Documents",
+  "/trash": "Recycle Bin",
+  "/settings": "Settings & Backup",
+};
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -72,6 +87,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [authChecked, setAuthChecked] = useState(false);
   const [offline, setOffline] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const currentPageTitle = PAGE_TITLES[pathname] || "UTBK Math Bank";
 
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     input: true,
@@ -104,11 +122,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   useEffect(() => {
+    setMobileNavOpen(false);
     const activeGroup = NAV_GROUPS.find((g) => g.items.some((it) => it.href === pathname));
     if (activeGroup) {
       setOpenGroups((prev) => (prev[activeGroup.id] ? prev : { ...prev, [activeGroup.id]: true }));
     }
   }, [pathname]);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileNavOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileNavOpen]);
 
   useEffect(() => {
     if (isLoginRoute) {
@@ -155,32 +183,96 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors">
-      <aside className="w-72 shrink-0 sticky top-0 h-screen bg-slate-900 text-slate-100 flex flex-col border-r border-slate-800">
+    <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors">
+      {/* Mobile sticky top bar */}
+      <header className="lg:hidden sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800 px-4 py-3 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(true)}
+            aria-label="Buka menu navigasi"
+            className="p-2 -ml-1 rounded-lg text-slate-200 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-400 leading-none">
+              UTBK Math Bank
+            </div>
+            <div className="text-sm font-bold text-white truncate mt-0.5">
+              {currentPageTitle}
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={toggleTheme}
+          title={darkMode ? "Ganti ke Light Mode" : "Ganti ke Dark Mode"}
+          aria-label={darkMode ? "Ganti ke Light Mode" : "Ganti ke Dark Mode"}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition-colors shrink-0"
+        >
+          {darkMode ? (
+            <>
+              <Sun className="w-3.5 h-3.5 text-amber-400" />
+              <span>Light</span>
+            </>
+          ) : (
+            <>
+              <Moon className="w-3.5 h-3.5 text-indigo-300" />
+              <span>Dark</span>
+            </>
+          )}
+        </button>
+      </header>
+
+      {/* Mobile backdrop overlay */}
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-[1px] lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] lg:sticky lg:top-0 lg:h-screen bg-slate-900 text-slate-100 flex flex-col border-r border-slate-800 transform transition-transform duration-200 ease-out lg:translate-x-0 shrink-0 ${
+          mobileNavOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"
+        }`}
+      >
         <div className="px-6 py-5 border-b border-slate-800">
           <div className="flex items-center justify-between gap-2">
             <div className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
               Private Tutor Platform
             </div>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              title={darkMode ? "Ganti ke Light Mode" : "Ganti ke Dark Mode"}
-              aria-label={darkMode ? "Ganti ke Light Mode" : "Ganti ke Dark Mode"}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-medium transition-colors shrink-0"
-            >
-              {darkMode ? (
-                <>
-                  <Sun className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Light</span>
-                </>
-              ) : (
-                <>
-                  <Moon className="w-3.5 h-3.5 text-indigo-300" />
-                  <span>Dark</span>
-                </>
-              )}
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={toggleTheme}
+                title={darkMode ? "Ganti ke Light Mode" : "Ganti ke Dark Mode"}
+                aria-label={darkMode ? "Ganti ke Light Mode" : "Ganti ke Dark Mode"}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-medium transition-colors shrink-0"
+              >
+                {darkMode ? (
+                  <>
+                    <Sun className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Light</span>
+                  </>
+                ) : (
+                  <>
+                    <Moon className="w-3.5 h-3.5 text-indigo-300" />
+                    <span>Dark</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(false)}
+                aria-label="Tutup menu navigasi"
+                className="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
           <h1 className="text-lg font-bold tracking-tight mt-0.5 text-white">
             UTBK Math Bank
@@ -328,7 +420,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       <main className="flex-1 min-w-0 overflow-y-auto">
-        <div className="max-w-7xl mx-auto px-8 py-7">{children}</div>
+        <div className="max-w-7xl mx-auto px-4 py-5 sm:px-6 lg:px-8 lg:py-7">{children}</div>
       </main>
     </div>
   );

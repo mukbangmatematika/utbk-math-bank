@@ -311,7 +311,7 @@ export default function PendingReviewsPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {items.some((q) => q.status !== "approved") && (
             <button
               type="button"
@@ -376,7 +376,7 @@ export default function PendingReviewsPage() {
         </div>
 
         {!bulkMode && items.length > 0 && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
