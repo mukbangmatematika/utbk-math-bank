@@ -203,17 +203,19 @@ export default function SuggestionsPage() {
     }
   };
 
+  const ANTIGRAVITY_CONFIRM_FOOTER =
+    "Tanyakan dulu sedetail-detailnya hal yang perlu/kurang jelas sebelum mulai bekerja.";
+
   const handleCopyPrompt = async (item: SuggestionItem) => {
-    const text = [
+    const baseLines = [
       `Tolong kerjakan masukan/saran untuk proyek utbk-math-bank berikut:`,
       `- Judul: ${item.title}`,
       `- Kategori: ${CATEGORY_LABELS[item.category] || item.category} (Prioritas: ${item.priority})`,
       `- Pengusul: ${item.author_name}`,
       item.description ? `- Detail:\n${item.description}` : "",
       item.admin_note ? `- Catatan tambahan: ${item.admin_note}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
+    ].filter(Boolean);
+    const text = [...baseLines, "", ANTIGRAVITY_CONFIRM_FOOTER].join("\n");
 
     try {
       await navigator.clipboard.writeText(text);
@@ -252,6 +254,7 @@ export default function SuggestionsPage() {
           if (it.admin_note) parts.push(`   Catatan: ${it.admin_note}`);
           return parts.join("\n");
         }),
+        ANTIGRAVITY_CONFIRM_FOOTER,
       ];
       await navigator.clipboard.writeText(lines.join("\n\n"));
       setFeedback({

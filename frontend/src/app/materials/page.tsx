@@ -176,7 +176,7 @@ export default function MaterialLibraryPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <Link
-            href="/library?import=1"
+            href="/upload?mode=latex"
             className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
             Impor Modul .tex / .zip &rarr;
@@ -263,8 +263,8 @@ export default function MaterialLibraryPage() {
           </p>
           <p className="text-xs text-slate-500">
             Impor file modul <code>.tex</code> atau <code>.zip</code> di menu{" "}
-            <Link href="/library?import=1" className="text-indigo-600 font-semibold hover:underline">
-              Original UTBK Library &rarr; Impor
+            <Link href="/upload?mode=latex" className="text-indigo-600 font-semibold hover:underline">
+              Upload to Library &rarr; Modul LaTeX (.zip / .tex)
             </Link>{" "}
             untuk menyaring materi dan soal sekaligus.
           </p>

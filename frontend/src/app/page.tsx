@@ -97,7 +97,7 @@ export default function DashboardPage() {
           className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 shadow-sm transition-colors"
         >
           <UploadCloud className="w-4 h-4" />
-          Upload Soal / PDF Baru
+          Upload to Library
         </Link>
       </div>
 

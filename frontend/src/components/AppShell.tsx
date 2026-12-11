@@ -45,7 +45,7 @@ const NAV_GROUPS: NavGroup[] = [
     id: "input",
     label: "Input & Impor",
     items: [
-      { href: "/upload", label: "Upload & Digitization", icon: UploadCloud },
+      { href: "/upload", label: "Upload to Library", icon: UploadCloud },
       { href: "/reviews", label: "Pending Reviews", icon: CheckSquare },
     ],
   },
@@ -71,7 +71,7 @@ const NAV_GROUPS: NavGroup[] = [
 
 const PAGE_TITLES: Record<string, string> = {
   "/": "Dashboard",
-  "/upload": "Upload & Digitization",
+  "/upload": "Upload to Library",
   "/reviews": "Pending Reviews",
   "/library": "Original UTBK Library",
   "/materials": "Material & Formula Library",

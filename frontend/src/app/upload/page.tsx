@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
+  BookMarked,
   Calculator,
   CheckCircle2,
   ChevronDown,
@@ -10,24 +11,34 @@ import {
   CloudUpload,
   Copy,
   Cpu,
+  Eye,
+  FileArchive,
   FileImage,
+  FilePlus2,
   FileText,
+  Library,
   Pencil,
   ScanText,
   Trash2,
   UploadCloud,
   X,
 } from "lucide-react";
+import { LatexPreview, LatexText } from "@/components/LatexPreview";
 import {
   api,
   Category,
   ExtractedPreviewItem,
   OCREstimateResponse,
   OCRJob,
+  ParsedMaterialCandidate,
+  ParsedQuestionCandidate,
+  SmartParseResponse,
   SourceDocument,
 } from "@/lib/api";
 
 export default function UploadPage() {
+  const [uploadMode, setUploadMode] = useState<"ocr" | "latex">("ocr");
+
   const [categories, setCategories] = useState<Category[]>([]);
   const [documents, setDocuments] = useState<SourceDocument[]>([]);
   const [ocrJobs, setOcrJobs] = useState<OCRJob[]>([]);
@@ -67,6 +78,27 @@ export default function UploadPage() {
   );
   const [forceDeleting, setForceDeleting] = useState(false);
 
+  // Smart LaTeX / ZIP Modul Importer state
+  const [latexCatId, setLatexCatId] = useState("");
+  const [latexYear, setLatexYear] = useState("2025");
+  const [latexTopic, setLatexTopic] = useState("");
+  const [latexSubtopic, setLatexSubtopic] = useState("");
+  const [latexDifficulty, setLatexDifficulty] = useState<"easy" | "medium" | "hard" | "hots">(
+    "medium"
+  );
+  const [latexAutoApprove, setLatexAutoApprove] = useState(true);
+  const [latexFiles, setLatexFiles] = useState<File[]>([]);
+  const [latexDragging, setLatexDragging] = useState(false);
+  const [rawTex, setRawTex] = useState("");
+  const [latexBusy, setLatexBusy] = useState(false);
+  const [smartParseResult, setSmartParseResult] = useState<SmartParseResponse | null>(null);
+  const [selectedMaterialIds, setSelectedMaterialIds] = useState<string[]>([]);
+  const [selectedQuestionIds, setSelectedQuestionIds] = useState<string[]>([]);
+  const [lastImportCounts, setLastImportCounts] = useState<{
+    materials: number;
+    questions: number;
+  } | null>(null);
+
   const loadData = useCallback(async () => {
     try {
       const [cats, docs, health, jobs, preview] = await Promise.all([
@@ -91,6 +123,12 @@ export default function UploadPage() {
   }, []);
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const modeParam = new URLSearchParams(window.location.search).get("mode");
+      if (modeParam === "latex") {
+        setUploadMode("latex");
+      }
+    }
     loadData();
   }, [loadData]);
 
@@ -422,35 +460,245 @@ export default function UploadPage() {
     }
   };
 
+  const applySmartParseResult = (res: SmartParseResponse) => {
+    setSmartParseResult(res);
+    setSelectedMaterialIds(res.materials.map((m) => m.temp_id));
+    setSelectedQuestionIds(res.questions.map((q) => q.temp_id));
+  };
+
+  const handleLatexFilesSelected = async (incoming: File[]) => {
+    const allowed = incoming.filter((f) => {
+      const name = f.name.toLowerCase();
+      return (
+        name.endsWith(".zip") ||
+        name.endsWith(".tex") ||
+        name.endsWith(".txt") ||
+        name.endsWith(".png") ||
+        name.endsWith(".jpg") ||
+        name.endsWith(".jpeg") ||
+        name.endsWith(".webp") ||
+        f.type.startsWith("image/") ||
+        f.type === "application/zip" ||
+        f.type === "application/x-zip-compressed"
+      );
+    });
+    if (allowed.length === 0) {
+      setFeedback({
+        type: "err",
+        text: "Format file tidak didukung. Gunakan file .zip, .tex, atau gambar PNG/JPG.",
+      });
+      return;
+    }
+
+    setLatexFiles(allowed);
+    setSmartParseResult(null);
+    setLastImportCounts(null);
+
+    const hasZipOrImages =
+      allowed.length > 1 || allowed.some((f) => f.name.toLowerCase().endsWith(".zip"));
+    if (!hasZipOrImages && allowed[0]) {
+      const text = await allowed[0].text();
+      setRawTex(text);
+    }
+
+    setLatexBusy(true);
+    setFeedback(null);
+    try {
+      const res = await api.parseSmartTexUpload(allowed);
+      applySmartParseResult(res);
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Gagal mem-parsing file .zip / .tex.",
+      });
+    } finally {
+      setLatexBusy(false);
+    }
+  };
+
+  const handleParseLatex = async () => {
+    if (latexFiles.length > 0) {
+      await handleLatexFilesSelected(latexFiles);
+      return;
+    }
+    if (!rawTex.trim()) return;
+    setLatexBusy(true);
+    setFeedback(null);
+    setLastImportCounts(null);
+    try {
+      const res = await api.parseSmartTex(rawTex);
+      applySmartParseResult(res);
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Gagal mem-parsing LaTeX.",
+      });
+    } finally {
+      setLatexBusy(false);
+    }
+  };
+
+  const handleCommitSmartImport = async () => {
+    setLatexBusy(true);
+    setFeedback(null);
+    try {
+      let parsed = smartParseResult;
+      if (!parsed) {
+        if (latexFiles.length > 0) {
+          parsed = await api.parseSmartTexUpload(latexFiles);
+        } else if (rawTex.trim()) {
+          parsed = await api.parseSmartTex(rawTex);
+        }
+      }
+      if (!parsed) return;
+
+      const chosenMaterials: ParsedMaterialCandidate[] = parsed.materials.filter((m) =>
+        selectedMaterialIds.includes(m.temp_id)
+      );
+      const chosenQuestions: ParsedQuestionCandidate[] = parsed.questions.filter((q) =>
+        selectedQuestionIds.includes(q.temp_id)
+      );
+
+      if (chosenMaterials.length === 0 && chosenQuestions.length === 0) {
+        setFeedback({ type: "err", text: "Centang minimal 1 materi atau soal untuk diimpor." });
+        return;
+      }
+
+      const res = await api.commitSmartTexImport({
+        source_filename: parsed.source_filename,
+        category_id: latexCatId || null,
+        year: latexYear.trim() ? Number(latexYear) : null,
+        default_topic: latexTopic.trim() || null,
+        default_subtopic: latexSubtopic.trim() || null,
+        difficulty: latexDifficulty,
+        question_status: latexAutoApprove ? "approved" : "pending_review",
+        materials: chosenMaterials,
+        questions: chosenQuestions,
+      });
+
+      setLatexFiles([]);
+      setRawTex("");
+      setSmartParseResult(null);
+      setSelectedMaterialIds([]);
+      setSelectedQuestionIds([]);
+      setLastImportCounts({
+        materials: res.materials_created,
+        questions: res.questions_created,
+      });
+      setFeedback({
+        type: "ok",
+        text: `Berhasil memisahkan & mengimpor ${res.materials_created} materi (ke Material Library) dan ${res.questions_created} soal (ke Library Soal)!`,
+      });
+      await loadData();
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Gagal menyimpan materi & soal ke library.",
+      });
+    } finally {
+      setLatexBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-slate-900">Upload &amp; Digitization</h2>
-          <p className="text-sm text-slate-500 mt-1">
-            Drag &amp; drop atau pilih gambar soal / PDF untuk diekstrak ke LaTeX.
-          </p>
-        </div>
-        <Link
-          href="/library?import=1"
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100 transition-colors"
+      <div>
+        <h2 className="text-2xl font-bold text-slate-900">Upload to Library</h2>
+        <p className="text-sm text-slate-500 mt-1">
+          Pilih metode upload: PDF/Gambar Scan untuk OCR, atau Modul LaTeX (.zip / .tex + gambar)
+          yang otomatis dipisahkan menjadi Materi &amp; Latihan Soal.
+        </p>
+      </div>
+
+      {/* 2-Mode Upload Switcher */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <button
+          type="button"
+          onClick={() => {
+            setUploadMode("ocr");
+            setFeedback(null);
+          }}
+          className={`text-left rounded-xl p-4 border-2 transition-all flex items-start gap-3.5 ${
+            uploadMode === "ocr"
+              ? "border-indigo-600 bg-indigo-50/70 shadow-sm"
+              : "border-slate-200 bg-white hover:border-slate-300"
+          }`}
         >
-          <FileText className="w-4 h-4" />
-          Sudah Punya File/Ketikan LaTeX? Impor Langsung (Tanpa OCR) &rarr;
-        </Link>
+          <div
+            className={`p-2.5 rounded-lg shrink-0 ${
+              uploadMode === "ocr"
+                ? "bg-indigo-600 text-white"
+                : "bg-slate-100 text-slate-600"
+            }`}
+          >
+            <ScanText className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-sm font-bold text-slate-900">
+              1. PDF / Gambar Scan (Perlu OCR)
+            </p>
+            <p className="text-xs text-slate-500 mt-1">
+              Upload scan PDF, JPG, atau PNG lalu kirim ke antrean OCR Antigravity menuju Pending
+              Reviews.
+            </p>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setUploadMode("latex");
+            setFeedback(null);
+          }}
+          className={`text-left rounded-xl p-4 border-2 transition-all flex items-start gap-3.5 ${
+            uploadMode === "latex"
+              ? "border-indigo-600 bg-indigo-50/70 shadow-sm"
+              : "border-slate-200 bg-white hover:border-slate-300"
+          }`}
+        >
+          <div
+            className={`p-2.5 rounded-lg shrink-0 ${
+              uploadMode === "latex"
+                ? "bg-indigo-600 text-white"
+                : "bg-slate-100 text-slate-600"
+            }`}
+          >
+            <FileArchive className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-sm font-bold text-slate-900">
+              2. Modul LaTeX (.zip / .tex + Gambar)
+            </p>
+            <p className="text-xs text-slate-500 mt-1">
+              Asumsi modul berisi Materi + Latihan Soal + gambar PNG. Otomatis dipisah ke Material
+              Library &amp; Original Library.
+            </p>
+          </div>
+        </button>
       </div>
 
       {feedback && (
         <div
-          className={`rounded-xl px-4 py-3 text-sm border ${
+          className={`rounded-xl px-4 py-3 text-sm border flex items-center justify-between gap-2 ${
             feedback.type === "ok"
               ? "bg-emerald-50 border-emerald-200 text-emerald-800"
               : "bg-rose-50 border-rose-200 text-rose-800"
           }`}
         >
-          {feedback.text}
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="p-0.5 rounded hover:bg-black/5 shrink-0"
+            aria-label="Tutup pesan"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
+
+      {uploadMode === "ocr" ? (
+        <>
 
       <form
         onSubmit={handleSubmit}
@@ -1021,6 +1269,427 @@ export default function UploadPage() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+        </>
+      ) : (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-xs text-indigo-900 space-y-1">
+            <p className="font-bold">
+              Mode Smart Importer Modul LaTeX (.zip / .tex + Gambar PNG)
+            </p>
+            <p className="text-indigo-800">
+              File <code>.zip</code> atau <code>.tex</code> yang diunggah diasumsikan berisi{" "}
+              <strong>Materi/Rumus sekaligus Latihan Soal</strong>. Sistem otomatis memisahkan
+              blok Materi (masuk ke <strong>Material &amp; Formula Library</strong>) dan Latihan
+              Soal (masuk ke <strong>Original UTBK Library</strong>) beserta gambar PNG yang
+              terhubung lewat <code>\includegraphics</code>.
+            </p>
+          </div>
+
+          {lastImportCounts && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-900">
+              <span className="font-semibold">
+                Tersimpan: {lastImportCounts.materials} Materi &amp; {lastImportCounts.questions}{" "}
+                Soal.
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  href="/materials"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-800 font-semibold hover:bg-emerald-100"
+                >
+                  <BookMarked className="w-3.5 h-3.5" />
+                  Buka Material Library &rarr;
+                </Link>
+                <Link
+                  href="/library"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700"
+                >
+                  <Library className="w-3.5 h-3.5" />
+                  Buka Original UTBK Library &rarr;
+                </Link>
+              </div>
+            </div>
+          )}
+
+          {/* Metadata Row */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1.5">
+                Seksi UTBK
+              </label>
+              <select
+                value={latexCatId}
+                onChange={(e) => setLatexCatId(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="">-- Umum / Semua --</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1.5">
+                Tahun Modul / Soal
+              </label>
+              <input
+                type="number"
+                min={2000}
+                max={2035}
+                value={latexYear}
+                onChange={(e) => setLatexYear(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1.5">
+                Kesulitan Default Soal
+              </label>
+              <select
+                value={latexDifficulty}
+                onChange={(e) =>
+                  setLatexDifficulty(e.target.value as "easy" | "medium" | "hard" | "hots")
+                }
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="easy">Easy</option>
+                <option value="medium">Medium</option>
+                <option value="hard">Hard</option>
+                <option value="hots">HOTS</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1.5">
+                Topik Default (Opsional)
+              </label>
+              <input
+                type="text"
+                value={latexTopic}
+                onChange={(e) => setLatexTopic(e.target.value)}
+                placeholder="Mis. Fungsi Kuadrat / Peluang"
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1.5">
+                Subtopik Default (Opsional)
+              </label>
+              <input
+                type="text"
+                value={latexSubtopic}
+                onChange={(e) => setLatexSubtopic(e.target.value)}
+                placeholder="Mis. Diskriminan & Grafik"
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={latexAutoApprove}
+              onChange={(e) => setLatexAutoApprove(e.target.checked)}
+              className="rounded border-slate-300 text-indigo-600"
+            />
+            Langsung Approve soal ke Original UTBK Library (tanpa antrean Pending Reviews)
+          </label>
+
+          {/* Dropzone */}
+          <label
+            onDragOver={(e) => {
+              e.preventDefault();
+              setLatexDragging(true);
+            }}
+            onDragLeave={() => setLatexDragging(false)}
+            onDrop={async (e) => {
+              e.preventDefault();
+              setLatexDragging(false);
+              const dropped = Array.from(e.dataTransfer.files || []);
+              if (dropped.length > 0) await handleLatexFilesSelected(dropped);
+            }}
+            className={`block border-2 border-dashed rounded-xl p-7 text-center cursor-pointer transition-all ${
+              latexDragging
+                ? "border-indigo-600 bg-indigo-50/80 ring-4 ring-indigo-100"
+                : "border-slate-300 bg-slate-50/70 hover:border-indigo-400"
+            }`}
+          >
+            <input
+              type="file"
+              multiple
+              accept=".zip,.tex,.txt,.png,.jpg,.jpeg,.webp"
+              onChange={async (e) => {
+                const picked = Array.from(e.target.files || []);
+                if (picked.length > 0) await handleLatexFilesSelected(picked);
+              }}
+              className="hidden"
+            />
+            <FileArchive
+              className={`w-10 h-10 mx-auto mb-2.5 transition-transform ${
+                latexDragging ? "text-indigo-600 scale-110" : "text-indigo-500"
+              }`}
+            />
+            <p className="text-sm font-semibold text-slate-800">
+              Drag &amp; drop file <code>.zip</code> (berisi <code>.tex</code> + folder gambar), atau
+              pilih file <code>.tex</code> + gambar PNG/JPG sekaligus
+            </p>
+            <p className="text-xs text-slate-500 mt-1">
+              Gambar di dalam <code>.zip</code> otomatis disinkronkan agar tampil di pratinjau &amp;
+              library.
+            </p>
+            {latexFiles.length > 0 && (
+              <div className="mt-3 inline-flex flex-wrap gap-2 justify-center">
+                {latexFiles.map((file, idx) => (
+                  <span
+                    key={`${file.name}-${idx}`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50 text-indigo-700 text-xs font-medium border border-indigo-200"
+                  >
+                    {file.name} ({(file.size / 1024).toFixed(0)} KB)
+                  </span>
+                ))}
+              </div>
+            )}
+          </label>
+
+          {/* Optional Paste .tex fallback */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
+              Atau Tempel Isi Kode Modul LaTeX (.tex) Secara Langsung
+            </label>
+            <textarea
+              rows={7}
+              value={rawTex}
+              onChange={(e) => {
+                setRawTex(e.target.value);
+                setLatexFiles([]);
+                setSmartParseResult(null);
+              }}
+              placeholder="Tempel isi file .tex yang berisi \section{Materi} / rumus / \begin{enumerate} soal latihan..."
+              className="w-full rounded-lg border border-slate-300 p-3 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+
+          <div className="flex flex-wrap justify-between items-center gap-3 pt-1">
+            <button
+              type="button"
+              disabled={latexBusy || (!rawTex.trim() && latexFiles.length === 0)}
+              onClick={handleParseLatex}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              <Eye className="w-4 h-4" />
+              {latexBusy ? "Memproses..." : "Saring Materi & Deteksi Soal"}
+            </button>
+
+            <button
+              type="button"
+              disabled={
+                latexBusy || (!rawTex.trim() && latexFiles.length === 0 && !smartParseResult)
+              }
+              onClick={handleCommitSmartImport}
+              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-40 shadow-sm"
+            >
+              <FilePlus2 className="w-4 h-4" />
+              {latexBusy
+                ? "Mengimpor..."
+                : smartParseResult
+                ? `Impor ${selectedMaterialIds.length} Materi & ${selectedQuestionIds.length} Soal ke Library`
+                : "Saring & Impor ke Library"}
+            </button>
+          </div>
+
+          {/* Separated Preview Panel */}
+          {smartParseResult && (
+            <div className="border border-slate-200 rounded-xl p-5 space-y-5 bg-slate-50">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-indigo-700">
+                  Hasil Saringan ({smartParseResult.source_filename}):{" "}
+                  {smartParseResult.materials.length} Materi &bull;{" "}
+                  {smartParseResult.questions.length} Soal
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {Object.keys(smartParseResult.resolved_assets).length > 0 && (
+                    <span className="px-2.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+                      {Object.keys(smartParseResult.resolved_assets).length} gambar tersambung
+                    </span>
+                  )}
+                  {smartParseResult.missing_image_refs.length > 0 && (
+                    <span className="px-2.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                      {smartParseResult.missing_image_refs.length} gambar tidak ditemukan (
+                      {smartParseResult.missing_image_refs.join(", ")})
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Materi List */}
+              {smartParseResult.materials.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-indigo-800 uppercase">
+                      Materi &amp; Rumus Terdeteksi ({selectedMaterialIds.length}/
+                      {smartParseResult.materials.length}) &rarr; Material Library
+                    </p>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedMaterialIds(smartParseResult.materials.map((m) => m.temp_id))
+                        }
+                        className="font-semibold text-indigo-600 hover:underline"
+                      >
+                        Pilih Semua
+                      </button>
+                      <span className="text-slate-300">|</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMaterialIds([])}
+                        className="font-semibold text-slate-500 hover:underline"
+                      >
+                        Kosongkan
+                      </button>
+                    </div>
+                  </div>
+                  <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+                    {smartParseResult.materials.map((m) => {
+                      const checked = selectedMaterialIds.includes(m.temp_id);
+                      const resolvedCount = m.image_refs.filter(
+                        (ref) => Boolean(smartParseResult.resolved_assets[ref])
+                      ).length;
+                      return (
+                        <div
+                          key={m.temp_id}
+                          className="bg-white border border-indigo-200 rounded-lg p-3.5 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="flex items-center gap-2 text-xs font-bold text-indigo-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setSelectedMaterialIds((prev) =>
+                                    prev.includes(m.temp_id)
+                                      ? prev.filter((id) => id !== m.temp_id)
+                                      : [...prev, m.temp_id]
+                                  )
+                                }
+                              />
+                              <span>
+                                [{m.material_type}] {m.title || m.topic || "Materi"}
+                              </span>
+                            </label>
+                            <div className="flex items-center gap-1.5 text-[11px]">
+                              {m.topic && (
+                                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+                                  {m.topic}
+                                </span>
+                              )}
+                              {m.image_refs.length > 0 && (
+                                <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold">
+                                  {resolvedCount}/{m.image_refs.length} gambar tersambung
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <LatexText content={m.content_latex} />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Soal List */}
+              {smartParseResult.questions.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-slate-800 uppercase">
+                      Latihan Soal Terdeteksi ({selectedQuestionIds.length}/
+                      {smartParseResult.questions.length}) &rarr; Original UTBK Library
+                    </p>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedQuestionIds(smartParseResult.questions.map((q) => q.temp_id))
+                        }
+                        className="font-semibold text-indigo-600 hover:underline"
+                      >
+                        Pilih Semua
+                      </button>
+                      <span className="text-slate-300">|</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedQuestionIds([])}
+                        className="font-semibold text-slate-500 hover:underline"
+                      >
+                        Kosongkan
+                      </button>
+                    </div>
+                  </div>
+                  <div className="space-y-2.5 max-h-[28rem] overflow-y-auto pr-1">
+                    {smartParseResult.questions.map((it, idx) => {
+                      const checked = selectedQuestionIds.includes(it.temp_id);
+                      const resolvedCount = it.image_refs.filter(
+                        (ref) => Boolean(smartParseResult.resolved_assets[ref])
+                      ).length;
+                      return (
+                        <div
+                          key={it.temp_id}
+                          className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setSelectedQuestionIds((prev) =>
+                                    prev.includes(it.temp_id)
+                                      ? prev.filter((id) => id !== it.temp_id)
+                                      : [...prev, it.temp_id]
+                                  )
+                                }
+                              />
+                              <span>
+                                Soal #{it.question_number || idx + 1} ({it.question_type})
+                                {it.correct_answer ? ` • Kunci: ${it.correct_answer}` : ""}
+                              </span>
+                            </label>
+                            <div className="flex items-center gap-1.5 text-[11px]">
+                              {it.topic && (
+                                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+                                  {it.topic}
+                                </span>
+                              )}
+                              {it.image_refs.length > 0 && (
+                                <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold">
+                                  {resolvedCount}/{it.image_refs.length} gambar tersambung
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <LatexPreview latex={it.question_latex} options={it.options} />
+                          {it.solution_latex && (
+                            <div className="bg-emerald-50/50 border border-emerald-200 rounded p-2.5 space-y-1">
+                              <p className="text-[11px] font-bold uppercase text-emerald-800">
+                                Pembahasan
+                              </p>
+                              <LatexText content={it.solution_latex} />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
