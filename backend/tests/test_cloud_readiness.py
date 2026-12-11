@@ -4,10 +4,12 @@ import json
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import get_settings, normalize_database_url
-from app.core.database import Base, build_engine
+from app.core.database import Base, build_engine, get_db
+from app.main import create_app
 from app.models.document import SourceDocument, SourceFile
 from app.services.storage.cloud_cache import ensure_source_file_local
 from app.services.storage.gdrive import GoogleDriveService
@@ -171,5 +173,53 @@ def test_cloud_cache_recovers_missing_file_from_drive(tmp_path: Path, monkeypatc
         assert recovered.is_relative_to(storage.base_dir)
         assert recovered.read_bytes().startswith(b"\x89PNG")
 
+    engine.dispose()
+    get_settings.cache_clear()
+
+
+def test_agent_access_key_authenticates_protected_routes_and_rejects_wrong_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    db_file = tmp_path / "agent_auth.db"
+    storage_dir = tmp_path / "storage"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    monkeypatch.setenv("LOCAL_STORAGE_DIR", str(storage_dir))
+    monkeypatch.setenv("GOOGLE_DRIVE_ENABLED", "false")
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setenv("AUTH_SECRET_KEY", "test-auth-secret-for-agent")
+    monkeypatch.setenv("AGENT_ACCESS_KEY", "test-agent-bridge-secret")
+    get_settings.cache_clear()
+
+    engine = build_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(bind=engine)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+    app = create_app()
+
+    def _override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override_get_db
+
+    with TestClient(app) as client:
+        assert client.get("/api/uploads").status_code == 401
+        assert client.get("/api/uploads", headers={"X-Agent-Key": "wrong-key"}).status_code == 401
+        assert (
+            client.get("/api/uploads", headers={"X-Agent-Key": "test-agent-bridge-secret"}).status_code
+            == 200
+        )
+        assert (
+            client.get(
+                "/api/dashboard/summary",
+                headers={"Authorization": "Bearer test-agent-bridge-secret"},
+            ).status_code
+            == 200
+        )
+
+    app.dependency_overrides.clear()
     engine.dispose()
     get_settings.cache_clear()

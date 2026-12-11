@@ -368,9 +368,9 @@ export default function UploadPage() {
               (m) =>
                 `- file_id: ${m.id} (${m.docTitle}, Hal. ${m.page} — ${m.name}) | Gambar: ${origin}/api/uploads/files/${m.id}/image?thumbnail=false`
             ),
-            `Unduh gambar dari URL di atas, transkripsikan ke LaTeX Indonesia lengkap dengan opsi (A)-(E) dan koordinat box_2d jika ada diagram, lalu kirim langsung ke ${origin}/api/ocr/import agar masuk ke antrean Pending Reviews.`,
+            `Unduh gambar dari URL di atas, transkripsikan ke LaTeX Indonesia lengkap dengan opsi (A)-(E) dan koordinat box_2d jika ada diagram, lalu kirim langsung ke ${origin}/api/ocr/import agar masuk ke antrean Pending Reviews. (Gunakan header X-Agent-Key dari backend/secrets/cloud_agent.json di proyek lokal utbk-math-bank.)`,
           ].join("\n")
-        : `Tolong cek semua halaman berstatus pending_ocr pada dokumen terbaru di server cloud utbk-math-bank (via ${origin}/api/uploads), unduh gambar sumbernya dari ${origin}/api/uploads/files/<file_id>/image?thumbnail=false, transkripsikan ke LaTeX Matematika Indonesia (termasuk opsi A-E dan box_2d jika ada diagram), lalu kirim langsung ke ${origin}/api/ocr/import agar masuk ke Pending Reviews.`;
+        : `Tolong cek semua halaman berstatus pending_ocr pada dokumen terbaru di server cloud utbk-math-bank (via ${origin}/api/uploads), unduh gambar sumbernya dari ${origin}/api/uploads/files/<file_id>/image?thumbnail=false, transkripsikan ke LaTeX Matematika Indonesia (termasuk opsi A-E dan box_2d jika ada diagram), lalu kirim langsung ke ${origin}/api/ocr/import agar masuk ke Pending Reviews. (Gunakan header X-Agent-Key dari backend/secrets/cloud_agent.json di proyek lokal utbk-math-bank.)`;
 
     try {
       await navigator.clipboard.writeText(commandText);

@@ -10,6 +10,7 @@ import secrets
 import uuid
 
 from fastapi import Depends, HTTPException, Request
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -136,8 +137,45 @@ def _extract_token(request: Request) -> str | None:
     return None
 
 
+def _matches_agent_key(request: Request) -> bool:
+    """Check optional X-Agent-Key or Bearer token against configured internal AGENT_ACCESS_KEY."""
+    expected = get_settings().agent_access_key.strip()
+    if not expected:
+        return False
+
+    header_key = request.headers.get("X-Agent-Key", "").strip()
+    if header_key and hmac.compare_digest(header_key, expected):
+        return True
+
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        bearer_val = auth_header[7:].strip()
+        if bearer_val and hmac.compare_digest(bearer_val, expected):
+            return True
+
+    return False
+
+
 def get_optional_user(request: Request, db: Session = Depends(get_db)) -> User | None:
-    """Resolve the currently logged-in active User if a valid cookie/Bearer token is present."""
+    """Resolve the currently logged-in active User (or internal Agent bridge) if valid credentials exist."""
+    if _matches_agent_key(request):
+        admin = db.scalar(
+            select(User)
+            .where(User.role == "admin", User.is_active.is_(True))
+            .order_by(User.created_at.asc())
+            .limit(1)
+        )
+        if admin:
+            return admin
+        return User(
+            id=uuid.UUID(int=0),
+            username="antigravity_agent",
+            full_name="Antigravity Agent",
+            role="admin",
+            password_hash="",
+            is_active=True,
+        )
+
     token = _extract_token(request)
     if not token:
         return None

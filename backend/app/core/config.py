@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     auth_secret_key: str = ""
     auth_session_hours: int = 168  # 7 days
     auth_cookie_secure: bool = False  # Set true when behind HTTPS domain
+    agent_access_key: str = ""
 
     @property
     def storage_path(self) -> Path:

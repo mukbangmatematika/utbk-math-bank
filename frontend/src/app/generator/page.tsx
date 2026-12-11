@@ -141,7 +141,11 @@ export default function GeneratorPage() {
       lines.push(`- Instruksi Tambahan: ${extraInstructions.trim()}`);
     }
     lines.push(
-      `Ambil contoh soal referensi dari ${apiBase}/api/generator/retrieve, buat soal orisinal (bukan salinan verbatim) lengkap dengan verification_expression SymPy, lalu kirim langsung ke ${apiBase}/api/generator/import agar otomatis terverifikasi SymPy dan masuk antrean Review.`
+      `Ambil contoh soal referensi dari ${apiBase}/api/generator/retrieve, buat soal orisinal (bukan salinan verbatim) lengkap dengan verification_expression SymPy, lalu kirim langsung ke ${apiBase}/api/generator/import agar otomatis terverifikasi SymPy dan masuk antrean Review.${
+        isLocal
+          ? ""
+          : " (Gunakan header X-Agent-Key dari backend/secrets/cloud_agent.json di proyek lokal utbk-math-bank.)"
+      }`
     );
 
     try {
