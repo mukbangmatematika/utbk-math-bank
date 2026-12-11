@@ -3,6 +3,7 @@
 from app.models.category import Category
 from app.models.document import SourceDocument, SourceFile
 from app.models.ocr import OCRCache, OCRJob
+from app.models.suggestion import Suggestion
 from app.models.question import (
     ModifiedQuestion,
     ModifiedQuestionReference,
@@ -27,6 +28,7 @@ __all__ = [
     "QuestionVersion",
     "SourceDocument",
     "SourceFile",
+    "Suggestion",
     "SystemSetting",
     "User",
 ]

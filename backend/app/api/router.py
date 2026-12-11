@@ -15,6 +15,7 @@ from app.api.routes import (
     ocr,
     reviews,
     storage,
+    suggestions,
     system,
     trash,
     uploads,
@@ -38,6 +39,7 @@ api_router.include_router(library.router, dependencies=auth_deps)
 api_router.include_router(generator.router, dependencies=auth_deps)
 api_router.include_router(exports.router, dependencies=auth_deps)
 api_router.include_router(trash.router, dependencies=auth_deps)
+api_router.include_router(suggestions.router, dependencies=auth_deps)
 api_router.include_router(ai_settings.router, dependencies=auth_deps)
 api_router.include_router(dashboard.router, dependencies=auth_deps)
 

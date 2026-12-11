@@ -472,6 +472,35 @@ export interface TrashListResponse {
   exports: TrashItemExport[];
 }
 
+export type SuggestionStatus = "process" | "done" | "denied";
+export type SuggestionCategory = "ui_ux" | "feature" | "bug" | "content" | "other";
+export type SuggestionPriority = "low" | "medium" | "high";
+
+export interface SuggestionItem {
+  id: string;
+  title: string;
+  description: string;
+  category: SuggestionCategory | string;
+  priority: SuggestionPriority | string;
+  status: SuggestionStatus;
+  admin_note: string | null;
+  author_user_id: string | null;
+  author_name: string;
+  author_username: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SuggestionListResponse {
+  counts: {
+    all: number;
+    process: number;
+    done: number;
+    denied: number;
+  };
+  items: SuggestionItem[];
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
@@ -842,4 +871,35 @@ export const api = {
   purgeTrashItem: (itemType: TrashItemType, id: string) =>
     requestJson<void>(`/trash/${itemType}/${id}`, { method: "DELETE" }),
   emptyTrash: () => requestJson<{ purged_count: number }>("/trash/empty", { method: "DELETE" }),
+  listSuggestions: (status: "all" | SuggestionStatus = "all") =>
+    requestJson<SuggestionListResponse>(`/suggestions?status=${encodeURIComponent(status)}`),
+  createSuggestion: (payload: {
+    title: string;
+    description: string;
+    category: SuggestionCategory;
+    priority: SuggestionPriority;
+  }) =>
+    requestJson<SuggestionItem>("/suggestions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  updateSuggestion: (
+    id: string,
+    payload: {
+      title?: string;
+      description?: string;
+      category?: SuggestionCategory;
+      priority?: SuggestionPriority;
+      status?: SuggestionStatus;
+      admin_note?: string | null;
+    }
+  ) =>
+    requestJson<SuggestionItem>(`/suggestions/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  deleteSuggestion: (id: string) =>
+    requestJson<void>(`/suggestions/${id}`, { method: "DELETE" }),
 };

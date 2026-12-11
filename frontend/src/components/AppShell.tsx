@@ -15,6 +15,7 @@ import {
   Library,
   LogOut,
   Menu,
+  MessageSquarePlus,
   Moon,
   Settings,
   Shield,
@@ -76,6 +77,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/builder": "LaTeX Document Builder",
   "/exports": "Exported Documents",
   "/trash": "Recycle Bin",
+  "/suggestions": "Saran & Masukan",
   "/settings": "Settings & Backup",
 };
 
@@ -356,6 +358,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             >
               <Trash2 className="w-4 h-4 shrink-0" />
               <span>Recycle Bin</span>
+            </Link>
+            <Link
+              href="/suggestions"
+              className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                pathname === "/suggestions"
+                  ? "bg-indigo-600 text-white shadow-sm"
+                  : "text-slate-300 hover:bg-slate-800 hover:text-white"
+              }`}
+            >
+              <MessageSquarePlus className="w-4 h-4 shrink-0" />
+              <span>Saran &amp; Masukan</span>
             </Link>
             <Link
               href="/settings"
