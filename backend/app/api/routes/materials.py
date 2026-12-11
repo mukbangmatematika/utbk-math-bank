@@ -38,6 +38,16 @@ from app.services.storage.local_store import LocalStorageService
 router = APIRouter(prefix="/materials", tags=["Material & Formula Library + Smart Importer"])
 
 UTBK_ASSET_DRIVE_MAP_KEY = "utbk_asset_drive_map"
+UTBK_CUSTOM_TOPICS_KEY = "utbk_custom_topics"
+DEFAULT_UTBK_TOPICS: list[str] = [
+    "Aljabar",
+    "Bilangan & Operasi",
+    "Geometri & Trigonometri",
+    "Kalkulus Dasar",
+    "Kombinatorika & Peluang",
+    "Logika & Penalaran",
+    "Statistika & Data",
+]
 MaterialType = Literal["theorem", "formula", "concept", "worked_example", "notes", "table"]
 
 
@@ -92,6 +102,19 @@ class MaterialListOut(BaseModel):
     items: list[MaterialOut]
 
 
+class TopicCatalogOut(BaseModel):
+    topics: list[str]
+
+
+class TopicCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class TopicCreateOut(BaseModel):
+    topic: str
+    topics: list[str]
+
+
 class SmartParseTexRequest(BaseModel):
     raw_tex: str = Field(min_length=1)
     filename: str | None = None
@@ -136,6 +159,7 @@ class SmartCommitRequest(BaseModel):
     category_id: uuid.UUID | None = None
     year: int | None = None
     default_topic: str | None = None
+    default_topics: list[str] = Field(default_factory=list)
     default_subtopic: str | None = None
     difficulty: Literal["easy", "medium", "hard", "hots"] = "medium"
     question_status: Literal["approved", "pending_review"] = "approved"
@@ -164,6 +188,82 @@ def _save_asset_drive_map(db: Session, mapping: dict[str, str]) -> None:
     else:
         db.add(SystemSetting(key=UTBK_ASSET_DRIVE_MAP_KEY, value_json=mapping))
     db.flush()
+
+
+def _split_topics(raw: str | None) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in (raw or "").split(","):
+        cleaned = " ".join(part.strip().split())
+        if not cleaned:
+            continue
+        low = cleaned.lower()
+        if low not in seen:
+            seen.add(low)
+            out.append(cleaned)
+    return out
+
+
+def _dedupe_topics(items: list[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        for part in _split_topics(item):
+            low = part.lower()
+            if low not in seen:
+                seen.add(low)
+                out.append(part)
+    return out
+
+
+def _get_custom_topics(db: Session) -> list[str]:
+    row = db.get(SystemSetting, UTBK_CUSTOM_TOPICS_KEY)
+    if row and isinstance(row.value_json, list):
+        return _dedupe_topics([str(x) for x in row.value_json])
+    return []
+
+
+def _save_custom_topics(db: Session, new_topics: list[str]) -> list[str]:
+    merged = _dedupe_topics(_get_custom_topics(db) + new_topics)
+    row = db.get(SystemSetting, UTBK_CUSTOM_TOPICS_KEY)
+    if row:
+        row.value_json = merged
+    else:
+        db.add(SystemSetting(key=UTBK_CUSTOM_TOPICS_KEY, value_json=merged))
+    db.flush()
+    return merged
+
+
+def _collect_all_topics(db: Session) -> list[str]:
+    mat_topics = list(
+        db.scalars(
+            select(MaterialBlock.topic)
+            .where(
+                MaterialBlock.deleted_at.is_(None),
+                MaterialBlock.is_archived.is_(False),
+                MaterialBlock.topic.is_not(None),
+            )
+            .distinct()
+        ).all()
+    )
+    q_topics = list(
+        db.scalars(
+            select(OriginalQuestion.topic)
+            .where(
+                OriginalQuestion.deleted_at.is_(None),
+                OriginalQuestion.is_archived.is_(False),
+                OriginalQuestion.topic.is_not(None),
+            )
+            .distinct()
+        ).all()
+    )
+    merged = _dedupe_topics(
+        list(DEFAULT_UTBK_TOPICS)
+        + _get_custom_topics(db)
+        + [t for t in mat_topics if t]
+        + [t for t in q_topics if t]
+    )
+    return sorted(merged, key=lambda s: s.lower())
 
 
 def _copy_asset_and_sync(
@@ -293,10 +393,43 @@ def list_materials(
     )
     return MaterialListOut(
         total=len(all_rows),
-        available_topics=[t for t in topics if t],
+        available_topics=sorted(_dedupe_topics([t for t in topics if t]), key=lambda s: s.lower()),
         available_subtopics=[s for s in subtopics if s],
         items=[MaterialOut.model_validate(x) for x in paged],
     )
+
+
+@router.get("/topics", response_model=TopicCatalogOut)
+def list_utbk_topics(db: Session = Depends(get_db)) -> TopicCatalogOut:
+    """List built-in, previously used, and custom UTBK topics."""
+    return TopicCatalogOut(topics=_collect_all_topics(db))
+
+
+@router.post("/topics", response_model=TopicCreateOut, status_code=201)
+def create_utbk_topic(
+    payload: TopicCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_user),
+) -> TopicCreateOut:
+    """Persist a new custom UTBK topic in the shared catalog."""
+    cleaned = " ".join(payload.name.replace(",", " ").strip().split())
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="Nama topik tidak boleh kosong.")
+    existing = _collect_all_topics(db)
+    match = next((t for t in existing if t.lower() == cleaned.lower()), None)
+    if match:
+        return TopicCreateOut(topic=match, topics=existing)
+
+    _save_custom_topics(db, [cleaned])
+    db.commit()
+    record_activity(
+        db,
+        current_user,
+        action="create_topic",
+        entity_type="material",
+        summary=f'Menambah topik baru "{cleaned}"',
+    )
+    return TopicCreateOut(topic=cleaned, topics=_collect_all_topics(db))
 
 
 @router.post("", response_model=MaterialOut, status_code=201)
@@ -531,6 +664,11 @@ def commit_smart_tex_import(
     drive_map = _get_asset_drive_map(db)
     local_store = LocalStorageService()
 
+    resolved_topics = _dedupe_topics(list(payload.default_topics) + _split_topics(payload.default_topic))
+    if resolved_topics:
+        _save_custom_topics(db, resolved_topics)
+    joined_default_topic = ", ".join(resolved_topics)[:150] if resolved_topics else None
+
     mat_ids: list[uuid.UUID] = []
     for m in payload.materials:
         tex = m.content_latex.strip()
@@ -541,7 +679,7 @@ def commit_smart_tex_import(
             material_code=f"MAT-{uuid.uuid4().hex[:6].upper()}",
             category_id=payload.category_id,
             year=payload.year,
-            topic=(payload.default_topic or m.topic or "").strip() or None,
+            topic=joined_default_topic or (m.topic or "").strip() or None,
             subtopic=(payload.default_subtopic or m.subtopic or "").strip() or None,
             title=(m.title or m.subtopic or "").strip() or None,
             material_type=m.material_type if m.material_type in ("theorem", "formula", "concept", "worked_example", "notes", "table") else "concept",
@@ -549,6 +687,7 @@ def commit_smart_tex_import(
             has_tikz=bool(TIKZ_RE.search(tex)),
             has_image=bool(assets or IMAGE_REF_RE.search(tex)),
             asset_files_json=assets or None,
+            tags_json=resolved_topics or None,
             source_file_name=payload.source_filename,
         )
         db.add(mat)
@@ -566,7 +705,7 @@ def commit_smart_tex_import(
             category_id=payload.category_id,
             year=payload.year,
             subject="Matematika",
-            topic=(payload.default_topic or q.topic or "").strip() or None,
+            topic=joined_default_topic or (q.topic or "").strip() or None,
             subtopic=(payload.default_subtopic or q.subtopic or "").strip() or None,
             question_number=q.question_number,
             question_type=q.question_type,
@@ -576,6 +715,7 @@ def commit_smart_tex_import(
             solution_latex=q.solution_latex,
             difficulty=payload.difficulty,
             status=payload.question_status,
+            tags_json=resolved_topics or None,
             has_diagram=bool(assets or IMAGE_REF_RE.search(stem)),
             ocr_model_used="smart-tex-zip-import",
         )

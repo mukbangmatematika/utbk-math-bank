@@ -1056,11 +1056,19 @@ export const api = {
       body: fd,
     });
   },
+  listTopics: () => requestJson<{ topics: string[] }>("/materials/topics"),
+  addTopic: (name: string) =>
+    requestJson<{ topic: string; topics: string[] }>("/materials/topics", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    }),
   commitSmartTexImport: (payload: {
     source_filename?: string | null;
     category_id?: string | null;
     year?: number | null;
     default_topic?: string | null;
+    default_topics?: string[];
     default_subtopic?: string | null;
     difficulty?: string;
     question_status?: "approved" | "pending_review";

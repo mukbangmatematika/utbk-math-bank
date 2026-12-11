@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { LatexPreview, LatexText } from "@/components/LatexPreview";
+import { TopicMultiSelect } from "@/components/TopicMultiSelect";
 import {
   api,
   Category,
@@ -50,6 +51,7 @@ export default function UploadPage() {
   const [year, setYear] = useState("2025");
   const [categoryId, setCategoryId] = useState("");
   const [notes, setNotes] = useState("");
+  const [ocrTopics, setOcrTopics] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
   const [selectedPageIds, setSelectedPageIds] = useState<string[]>([]);
@@ -79,9 +81,10 @@ export default function UploadPage() {
   const [forceDeleting, setForceDeleting] = useState(false);
 
   // Smart LaTeX / ZIP Modul Importer state
+  const [availableTopics, setAvailableTopics] = useState<string[]>([]);
   const [latexCatId, setLatexCatId] = useState("");
   const [latexYear, setLatexYear] = useState("2025");
-  const [latexTopic, setLatexTopic] = useState("");
+  const [latexTopics, setLatexTopics] = useState<string[]>([]);
   const [latexSubtopic, setLatexSubtopic] = useState("");
   const [latexDifficulty, setLatexDifficulty] = useState<"easy" | "medium" | "hard" | "hots">(
     "medium"
@@ -101,12 +104,13 @@ export default function UploadPage() {
 
   const loadData = useCallback(async () => {
     try {
-      const [cats, docs, health, jobs, preview] = await Promise.all([
+      const [cats, docs, health, jobs, preview, topicRes] = await Promise.all([
         api.listCategories(),
         api.listUploads(),
         api.getHealth(),
         api.listOcrJobs(),
         api.listExtractedPreview(),
+        api.listTopics().catch(() => ({ topics: [] })),
       ]);
       setCategories(cats);
       setDocuments(docs);
@@ -114,6 +118,7 @@ export default function UploadPage() {
       setGeminiConfigured(health.gemini_api_configured);
       setOcrJobs(jobs);
       setExtractedPreview(preview);
+      setAvailableTopics(topicRes.topics);
     } catch (err) {
       setFeedback({
         type: "err",
@@ -121,6 +126,19 @@ export default function UploadPage() {
       });
     }
   }, []);
+
+  const handleAddCustomTopic = async (name: string) => {
+    try {
+      const res = await api.addTopic(name);
+      setAvailableTopics(res.topics);
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Gagal menambahkan topik baru.",
+      });
+      throw err;
+    }
+  };
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -197,7 +215,9 @@ export default function UploadPage() {
       formData.append("title", title.trim() || selectedFiles[0].name);
       if (year.trim()) formData.append("year", year.trim());
       if (categoryId) formData.append("category_id", categoryId);
-      if (notes.trim()) formData.append("notes", notes.trim());
+      const topicTag = ocrTopics.length > 0 ? `[Topik: ${ocrTopics.join(", ")}]` : "";
+      const combinedNotes = [topicTag, notes.trim()].filter(Boolean).join(" — ");
+      if (combinedNotes) formData.append("notes", combinedNotes);
 
       const created = await api.uploadSources(formData);
       setFeedback({
@@ -207,6 +227,7 @@ export default function UploadPage() {
       setSelectedFiles([]);
       setTitle("");
       setNotes("");
+      setOcrTopics([]);
       setExpandedDocId(created.id);
       await loadData();
     } catch (err) {
@@ -568,7 +589,8 @@ export default function UploadPage() {
         source_filename: parsed.source_filename,
         category_id: latexCatId || null,
         year: latexYear.trim() ? Number(latexYear) : null,
-        default_topic: latexTopic.trim() || null,
+        default_topic: latexTopics.join(", ") || null,
+        default_topics: latexTopics,
         default_subtopic: latexSubtopic.trim() || null,
         difficulty: latexDifficulty,
         question_status: latexAutoApprove ? "approved" : "pending_review",
@@ -581,6 +603,7 @@ export default function UploadPage() {
       setSmartParseResult(null);
       setSelectedMaterialIds([]);
       setSelectedQuestionIds([]);
+      setLatexTopics([]);
       setLastImportCounts({
         materials: res.materials_created,
         questions: res.questions_created,
@@ -763,6 +786,14 @@ export default function UploadPage() {
             />
           </div>
         </div>
+
+        <TopicMultiSelect
+          label="Topik (Opsional — bisa pilih >1 & tambah baru)"
+          availableTopics={availableTopics}
+          selectedTopics={ocrTopics}
+          onChange={setOcrTopics}
+          onAddTopic={handleAddCustomTopic}
+        />
 
         <label
           onDragEnter={handleDragOver}
@@ -1363,19 +1394,14 @@ export default function UploadPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1.5">
-                Topik Default (Opsional)
-              </label>
-              <input
-                type="text"
-                value={latexTopic}
-                onChange={(e) => setLatexTopic(e.target.value)}
-                placeholder="Mis. Fungsi Kuadrat / Peluang"
-                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
+          <div className="space-y-4">
+            <TopicMultiSelect
+              label="Topik Default (Opsional — bisa pilih >1 & tambah baru)"
+              availableTopics={availableTopics}
+              selectedTopics={latexTopics}
+              onChange={setLatexTopics}
+              onAddTopic={handleAddCustomTopic}
+            />
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1.5">
                 Subtopik Default (Opsional)

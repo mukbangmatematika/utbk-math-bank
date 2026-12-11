@@ -161,10 +161,20 @@ def list_library_questions(
         .order_by(OriginalQuestion.subtopic.asc())
     ).all()
 
+    split_topics: list[str] = []
+    seen_topics: set[str] = set()
+    for raw_t in topics_rows:
+        for part in (raw_t or "").split(","):
+            cleaned = " ".join(part.strip().split())
+            if cleaned and cleaned.lower() not in seen_topics:
+                seen_topics.add(cleaned.lower())
+                split_topics.append(cleaned)
+    split_topics.sort(key=lambda s: s.lower())
+
     return LibraryListResponse(
         total=total,
         available_years=[y for y in years_rows if y is not None],
-        available_topics=[t for t in topics_rows if t],
+        available_topics=split_topics,
         available_subtopics=[st for st in subtopics_rows if st],
         items=paged,
     )

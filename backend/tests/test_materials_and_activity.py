@@ -100,3 +100,50 @@ def test_zip_smart_import_separates_materials_questions_images_and_logs_activity
     logs = test_client.get("/api/activity").json()
     assert len(logs) >= 1
     assert any(row["action"] == "smart_tex_import" for row in logs)
+
+
+def test_topic_catalog_creation_and_multi_topic_commit(test_client: TestClient):
+    initial = test_client.get("/api/materials/topics")
+    assert initial.status_code == 200, initial.text
+    topics = initial.json()["topics"]
+    assert "Aljabar" in topics
+
+    created = test_client.post("/api/materials/topics", json={"name": "Fungsi Komposisi"})
+    assert created.status_code == 201, created.text
+    assert created.json()["topic"] == "Fungsi Komposisi"
+    assert "Fungsi Komposisi" in created.json()["topics"]
+
+    after = test_client.get("/api/materials/topics").json()["topics"]
+    assert "Fungsi Komposisi" in after
+
+    zip_data = _sample_zip_bytes()
+    parsed = test_client.post(
+        "/api/materials/import/parse-upload",
+        files={"files": ("modul_multi_topik.zip", zip_data, "application/zip")},
+    ).json()
+
+    commit_res = test_client.post(
+        "/api/materials/import/commit",
+        json={
+            "source_filename": parsed["source_filename"],
+            "year": 2025,
+            "default_topics": ["Aljabar", "Fungsi Komposisi"],
+            "question_status": "approved",
+            "materials": parsed["materials"],
+            "questions": parsed["questions"],
+        },
+    )
+    assert commit_res.status_code == 201, commit_res.text
+
+    mat_list = test_client.get("/api/materials", params={"topic": "Fungsi Komposisi"}).json()
+    assert mat_list["total"] == 1
+    assert "Aljabar" in mat_list["available_topics"]
+    assert "Fungsi Komposisi" in mat_list["available_topics"]
+    assert mat_list["items"][0]["tags_json"] == ["Aljabar", "Fungsi Komposisi"]
+
+    lib_list = test_client.get("/api/library/questions", params={"topic": "Aljabar"}).json()
+    assert lib_list["total"] == 1
+    assert "Aljabar" in lib_list["available_topics"]
+    assert "Fungsi Komposisi" in lib_list["available_topics"]
+    assert lib_list["items"][0]["tags_json"] == ["Aljabar", "Fungsi Komposisi"]
+
