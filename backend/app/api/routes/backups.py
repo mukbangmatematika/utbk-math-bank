@@ -8,9 +8,11 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.api.routes.storage import sync_all_unsynced_assets_to_drive
 from app.core.database import get_db
+from app.models.system import SystemSetting
 from app.services.backup.backup_service import BackupError, BackupService
-from app.services.storage.gdrive import GoogleDriveService
+from app.services.storage.gdrive import GDRIVE_TOKEN_SETTING_KEY, GoogleDriveService
 from app.services.storage.local_store import sanitize_filename
 
 router = APIRouter(prefix="/backups", tags=["Backup & Restore"])
@@ -85,6 +87,21 @@ def download_backup(filename: str) -> FileResponse:
     return FileResponse(path=path, media_type="application/zip", filename=path.name)
 
 
+def _post_restore_drive_preserve_and_sync(db: Session, saved_token: dict | None) -> None:
+    if saved_token is not None:
+        current = db.get(SystemSetting, GDRIVE_TOKEN_SETTING_KEY)
+        if not current:
+            db.add(SystemSetting(key=GDRIVE_TOKEN_SETTING_KEY, value_json=saved_token))
+            db.commit()
+    try:
+        gdrive = GoogleDriveService(db=db)
+        st = gdrive.get_status()
+        if st.enabled and st.authenticated:
+            sync_all_unsynced_assets_to_drive(db, gdrive=gdrive)
+    except Exception:
+        logger.exception("Post-restore auto-sync to Google Drive failed")
+
+
 @router.post("/{filename}/restore")
 def restore_existing_backup(
     filename: str, payload: RestoreBackupRequest, db: Session = Depends(get_db)
@@ -92,9 +109,13 @@ def restore_existing_backup(
     """Restore database (and optionally files) from a stored backup. Requires typed confirmation."""
     _require_confirmation(payload.confirm_text)
     service = BackupService()
+    token_row = db.get(SystemSetting, GDRIVE_TOKEN_SETTING_KEY)
+    saved_token = dict(token_row.value_json) if token_row and isinstance(token_row.value_json, dict) else None
     try:
         path = service.resolve_backup_path(filename)
-        return service.restore_backup(db, path, restore_files=payload.restore_files)
+        result = service.restore_backup(db, path, restore_files=payload.restore_files)
+        _post_restore_drive_preserve_and_sync(db, saved_token)
+        return result
     except BackupError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except FileNotFoundError as exc:
@@ -122,8 +143,12 @@ async def restore_uploaded_backup(
     stored_path = service.backups_dir / stored_name
     stored_path.write_bytes(content)
 
+    token_row = db.get(SystemSetting, GDRIVE_TOKEN_SETTING_KEY)
+    saved_token = dict(token_row.value_json) if token_row and isinstance(token_row.value_json, dict) else None
     try:
-        return service.restore_backup(db, stored_path, restore_files=restore_files)
+        result = service.restore_backup(db, stored_path, restore_files=restore_files)
+        _post_restore_drive_preserve_and_sync(db, saved_token)
+        return result
     except BackupError as exc:
         stored_path.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail=str(exc)) from exc

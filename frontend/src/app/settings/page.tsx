@@ -131,6 +131,29 @@ export default function SettingsPage() {
     await loadAll();
   };
 
+  const handleSyncAllDrive = async () => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await api.syncAllToDrive();
+      setFeedback({
+        type: "ok",
+        text:
+          res.total_synced > 0
+            ? `Berhasil sinkronisasi ${res.synced_source_files} file sumber, ${res.synced_diagrams} diagram soal, dan ${res.synced_exports} ekspor ke Google Drive.`
+            : "Semua file sumber, diagram soal, dan ekspor sudah tersinkron di Google Drive.",
+      });
+      await loadAll();
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Gagal menyinkronkan aset ke Google Drive.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSaveAiSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -782,7 +805,7 @@ export default function SettingsPage() {
                     : health.google_drive.status_label}
                 </p>
                 <p className="text-xs text-slate-500 mt-1">{health.google_drive.message}</p>
-                <div className="mt-3 flex gap-2">
+                <div className="mt-3 flex flex-wrap gap-2">
                   {!health.google_drive.authenticated ? (
                     <button
                       type="button"
@@ -792,13 +815,23 @@ export default function SettingsPage() {
                       Hubungkan Google Drive
                     </button>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={handleDisconnectDrive}
-                      className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 text-xs font-medium hover:bg-slate-50"
-                    >
-                      Putuskan Koneksi
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleSyncAllDrive}
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        Sync Semua ke Drive
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDisconnectDrive}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 text-xs font-medium hover:bg-slate-50"
+                      >
+                        Putuskan Koneksi
+                      </button>
+                    </>
                   )}
                 </div>
               </div>

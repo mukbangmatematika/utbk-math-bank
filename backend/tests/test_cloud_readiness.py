@@ -11,8 +11,9 @@ from app.core.config import get_settings, normalize_database_url
 from app.core.database import Base, build_engine, get_db
 from app.main import create_app
 from app.models.document import SourceDocument, SourceFile
+from app.models.question import OriginalQuestion, QuestionImage
 from app.services.storage.cloud_cache import ensure_source_file_local
-from app.services.storage.gdrive import GoogleDriveService
+from app.services.storage.gdrive import DriveStatus, GoogleDriveService
 from app.services.storage.local_store import LocalStorageService
 
 
@@ -219,6 +220,124 @@ def test_agent_access_key_authenticates_protected_routes_and_rejects_wrong_key(
             ).status_code
             == 200
         )
+
+    app.dependency_overrides.clear()
+    engine.dispose()
+    get_settings.cache_clear()
+
+
+def test_storage_upload_asset_and_sync_all_updates_drive_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    db_file = tmp_path / "sync_assets.db"
+    storage = LocalStorageService(base_dir=tmp_path / "storage")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    monkeypatch.setenv("LOCAL_STORAGE_DIR", str(storage.base_dir))
+    monkeypatch.setenv("GOOGLE_DRIVE_ENABLED", "true")
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setenv("AUTH_SECRET_KEY", "test-auth-secret-sync")
+    monkeypatch.setenv("AGENT_ACCESS_KEY", "test-agent-sync-key")
+    get_settings.cache_clear()
+
+    engine = build_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(bind=engine)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+    monkeypatch.setattr(
+        GoogleDriveService,
+        "get_status",
+        lambda self: DriveStatus(
+            enabled=True,
+            client_secrets_present=True,
+            token_present=True,
+            authenticated=True,
+            account_email="tutor@example.com",
+            status_label="connected",
+            message="Connected",
+        ),
+    )
+    upload_calls: list[str] = []
+
+    def _fake_upload(self, local_path: Path, mime_type: str, subfolder: str = "", target_name: str | None = None):
+        upload_calls.append(f"{subfolder}/{target_name or local_path.name}")
+        return {
+            "file_id": f"drv-{len(upload_calls)}",
+            "web_view_link": f"https://drive.google.com/file/d/drv-{len(upload_calls)}/view",
+        }
+
+    monkeypatch.setattr(GoogleDriveService, "upload_file", _fake_upload)
+
+    with TestingSession() as db:
+        doc = SourceDocument(title="TPS 2025", source_type="single_image", total_pages=1)
+        db.add(doc)
+        db.flush()
+        sf_path = storage.base_dir / "originals" / str(doc.id) / "001_scan.png"
+        sf_path.parent.mkdir(parents=True, exist_ok=True)
+        sf_path.write_bytes(b"\x89PNG\r\n\x1a\nlocalscan")
+        sf = SourceFile(
+            document_id=doc.id,
+            original_filename="scan.png",
+            stored_filename="001_scan.png",
+            file_role="original_image",
+            page_number=1,
+            mime_type="image/png",
+            file_size_bytes=20,
+            sha256_hash="b" * 64,
+            local_path=str(sf_path),
+        )
+        q = OriginalQuestion(question_code="UTBK-2025-TEST-1", question_latex="Soal test")
+        db.add_all([sf, q])
+        db.flush()
+
+        # Diagram image NOT yet present on disk (ephemeral reset scenario)
+        missing_fig = storage.base_dir / "figures" / str(q.id) / "fig_1.png"
+        qimg = QuestionImage(
+            question_id=q.id,
+            source_file_id=sf.id,
+            image_role="extracted_diagram",
+            figure_label="fig_1",
+            local_path=str(missing_fig),
+        )
+        db.add(qimg)
+        db.commit()
+        sf_id = sf.id
+        qimg_id = qimg.id
+
+    app = create_app()
+
+    def _override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override_get_db
+    headers = {"X-Agent-Key": "test-agent-sync-key"}
+
+    with TestClient(app) as client:
+        # 1. Sync-all catches existing local SourceFile without touching missing diagram
+        sync_res = client.post("/api/storage/gdrive/sync-all", headers=headers)
+        assert sync_res.status_code == 200
+        assert sync_res.json()["synced_source_files"] == 1
+        assert sync_res.json()["synced_diagrams"] == 0
+
+        # 2. Upload-asset rehydrates missing diagram onto local disk + Drive
+        rehydrate_res = client.post(
+            "/api/storage/gdrive/upload-asset",
+            headers=headers,
+            data={"asset_type": "question_image", "asset_id": str(qimg_id)},
+            files={"file": ("fig_1.png", b"\x89PNG\r\n\x1a\ndiagram", "image/png")},
+        )
+        assert rehydrate_res.status_code == 200
+        body = rehydrate_res.json()
+        assert body["saved_local"] is True
+        assert body["gdrive_file_id"] == "drv-2"
+        assert missing_fig.exists()
+
+    with TestingSession() as db:
+        assert db.get(SourceFile, sf_id).gdrive_file_id == "drv-1"
+        assert db.get(QuestionImage, qimg_id).gdrive_file_id == "drv-2"
 
     app.dependency_overrides.clear()
     engine.dispose()

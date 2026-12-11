@@ -600,6 +600,13 @@ export const api = {
     requestJson<{ synced_files: number }>(`/storage/gdrive/sync-document/${docId}`, {
       method: "POST",
     }),
+  syncAllToDrive: () =>
+    requestJson<{
+      synced_source_files: number;
+      synced_diagrams: number;
+      synced_exports: number;
+      total_synced: number;
+    }>("/storage/gdrive/sync-all", { method: "POST" }),
   getSourceFileImageUrl: (fileId: string, thumbnail = true) =>
     `${API_BASE_URL}/uploads/files/${fileId}/image?thumbnail=${thumbnail}`,
   estimateOcr: (payload: {
